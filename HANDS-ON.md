@@ -9,22 +9,23 @@ This repo is the handbook. Agents and the palace stay on the machine. GitHub is 
 Needs GitHub CLI logged in as the owner (`gh auth status` shows `HaiwenLi`).
 
 ```
-gh repo clone HaiwenLi/agent-fleet
+gh repo clone HaiwenLi/agent-fleet workspace/agent-fleet
+cd workspace/agent-fleet
 ```
 
-Put the clone under a folder named `workspace` (example: `workspace/agent-fleet`). Portable paths in leases and lessons use that name.
+The parent folder must be named `workspace`. Portable keys use that name, even if the clone sits under home.
 
-Done when `git -C workspace/agent-fleet remote -v` contains `HaiwenLi/agent-fleet.git` and `git status` is clean.
+Done when you are inside the clone, `git remote -v` contains `HaiwenLi/agent-fleet.git`, and `git status` is clean.
 
 ## 2. Install the two scripts
 
-Python 3.10+ and `git` on PATH.
+Python 3.10+ and `git` on PATH. Run these from **inside the clone**.
 
 Windows (PowerShell):
 
 ```
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.agents\bin" | Out-Null
-Copy-Item workspace\agent-fleet\bin\agent-lease.py, workspace\agent-fleet\bin\agent-worktree.py "$env:USERPROFILE\.agents\bin\"
+Copy-Item .\bin\agent-lease.py, .\bin\agent-worktree.py "$env:USERPROFILE\.agents\bin\"
 python "$env:USERPROFILE\.agents\bin\agent-lease.py" selftest
 python "$env:USERPROFILE\.agents\bin\agent-worktree.py" selftest
 ```
@@ -33,7 +34,7 @@ macOS / Linux:
 
 ```
 mkdir -p ~/.agents/bin
-cp workspace/agent-fleet/bin/agent-lease.py workspace/agent-fleet/bin/agent-worktree.py ~/.agents/bin/
+cp ./bin/agent-lease.py ./bin/agent-worktree.py ~/.agents/bin/
 python3 ~/.agents/bin/agent-lease.py selftest
 python3 ~/.agents/bin/agent-worktree.py selftest
 ```
@@ -69,19 +70,19 @@ Done when you can say the identity you will pass to `--agent` and it matches the
 
 1. `git pull` in this repo. Done when fast-forward completes or already up to date.
 2. Read [RULES.md](RULES.md). Then [PROTOCOL.md](PROTOCOL.md) if the task is a handoff, a lease, or a worktree.
-3. Work.
-4. Same checkout, overlapping files:
+3. Same checkout, overlapping files — acquire **before** edit:
 
    `python ~/.agents/bin/agent-lease.py acquire <path> --agent <identity> --intent "<why>"`
 
    Done when `"ok": true`. Exit 1: stop.
 
-5. Parallel writes, or a worker that must not touch main:
+4. Parallel writes, or a worker that must not touch main — add the worktree **before** edit:
 
    `python ~/.agents/bin/agent-worktree.py add <repo> <topic> --agent <identity>`
 
    Done when `"ok": true`. Work only under `workspace/<repo>/.worktrees/<topic>` on branch `wt/<topic>`.
 
+5. Then work.
 6. If something broke or a workaround worked: append [LESSONS.md](LESSONS.md) (newest at top). If it is still open: a row in [PROBLEMS.md](PROBLEMS.md).
 7. `git add` those files, commit, `git push` the same day. Paths in those files are `~/...` or `workspace/<repo>/...`. No drive letters, no account folders, no hostnames, no `*.sqlite`.
 

@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — review: portable keys, stale worktree, HANDS-ON cwd
+- host: windows
+- agent: windows-cursor
+- what happened: Two-axis review of HaiwenLi/agent-fleet. Reproduced: (1) `_portable` preferred `~/` so `~/workspace/repo` and `workspace/repo` were different lease keys; (2) deleting a worktree directory left git registration, so the next `add` exited 4; (3) HANDS-ON copy lines required cwd to be the parent of `workspace`; (4) daily loop said Work before acquire.
+- what we learned: Selftest green is not the other-computer path. Prefer the `workspace/` segment first. `remove` must prune stale git worktrees, not only check the directory. Install commands must run from inside the clone.
+- what to do next time: After a handbook change, run selftest plus one missing-dir remove/add, and follow HANDS-ON from a fresh cwd.
+
 ## 2026-11-30 — test period; handbook complete for the other computer
 - host: windows
 - agent: windows-cursor

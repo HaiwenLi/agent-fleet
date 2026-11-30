@@ -15,10 +15,9 @@ Usage:
     python ~/.agents/bin/agent-lease.py status [<path>]
     python ~/.agents/bin/agent-lease.py selftest
 
-Stored keys are portable: ~/... under home, workspace/<repo>/... under a
-folder named workspace. Drive letters and account directories stay out of
-the key so the same project on another computer does not look like a
-different path. The SQLite file itself is still local and untracked.
+Stored keys are portable: workspace/<repo>/... if any path segment is
+workspace (even under home); otherwise ~/... under home. The SQLite file
+itself is still local and untracked.
 
 Exit: 0 ok, 1 blocked / not holder, 2 bad args, 4 io error.
 """
@@ -55,17 +54,16 @@ def _resolved(path: str) -> Path:
 
 
 def _portable(resolved: Path) -> str:
-    """Home-relative or workspace-relative posix. Not a drive letter."""
-    home = Path.home().resolve()
-    try:
-        return "~/" + resolved.relative_to(home).as_posix()
-    except ValueError:
-        pass
+    """workspace/<repo>/... wins even under home, so two machines match."""
     parts = resolved.parts
     if "workspace" in parts:
         i = parts.index("workspace")
         return "/".join(parts[i:])
-    return resolved.as_posix()
+    home = Path.home().resolve()
+    try:
+        return "~/" + resolved.relative_to(home).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def _norm(path: str) -> str:
@@ -91,15 +89,6 @@ def _connect(db: Path) -> sqlite3.Connection:
         """
     )
     return con
-
-
-def _live_row(con: sqlite3.Connection, path: str, now: datetime):
-    row = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchone()
-    if row is None:
-        return None
-    if _parse_iso(row["expires_at"]) <= now:
-        return None
-    return row
 
 
 def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
@@ -224,6 +213,9 @@ def status(db: Path, path: str | None) -> int:
             )
         print(json.dumps({"ok": True, "now": _iso(now), "leases": live}, ensure_ascii=False, indent=2))
         return 0
+    except sqlite3.Error as exc:
+        print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
+        return 4
     finally:
         con.close()
 

@@ -36,16 +36,15 @@ def _resolved(path: str) -> Path:
 
 
 def _portable(resolved: Path) -> str:
-    home = Path.home().resolve()
-    try:
-        return "~/" + resolved.relative_to(home).as_posix()
-    except ValueError:
-        pass
     parts = resolved.parts
     if "workspace" in parts:
         i = parts.index("workspace")
         return "/".join(parts[i:])
-    return resolved.as_posix()
+    home = Path.home().resolve()
+    try:
+        return "~/" + resolved.relative_to(home).as_posix()
+    except ValueError:
+        return resolved.as_posix()
 
 
 def _slug(topic: str) -> str:
@@ -87,8 +86,16 @@ def _repo_root(path: Path) -> Path:
     return Path(proc.stdout.strip()).resolve()
 
 
+def _git_common_dir(repo: Path) -> Path:
+    proc = _git(repo, ["rev-parse", "--git-common-dir"])
+    p = Path(proc.stdout.strip())
+    if not p.is_absolute():
+        p = (repo / p).resolve()
+    return p
+
+
 def _ensure_exclude(repo: Path) -> None:
-    exclude = repo / ".git" / "info" / "exclude"
+    exclude = _git_common_dir(repo) / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
     line = ".worktrees/"
     existing = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
@@ -178,30 +185,45 @@ def _dirty(worktree: Path) -> bool:
     return bool(proc.stdout.strip())
 
 
+def _registered(root: Path, dest: Path) -> bool:
+    proc = _git(root, ["worktree", "list", "--porcelain"])
+    want = dest.resolve()
+    for line in proc.stdout.splitlines():
+        if line.startswith("worktree "):
+            if Path(line.split(" ", 1)[1]).resolve() == want:
+                return True
+    return False
+
+
 def remove(repo: str, topic: str, force: bool) -> int:
     topic = _slug(topic)
     root = _repo_root(_resolved(repo))
     dest = _worktree_path(root, topic)
     branch = _branch(topic)
-    if not dest.exists():
-        print(json.dumps({"ok": True, "path": _portable(dest), "removed": False, "reason": "absent"}))
-        return 0
-    if not force and _dirty(dest):
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "reason": "dirty",
-                    "path": _portable(dest),
-                },
-                ensure_ascii=False,
+    if dest.exists():
+        if not force and _dirty(dest):
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "reason": "dirty",
+                        "path": _portable(dest),
+                    },
+                    ensure_ascii=False,
+                )
             )
-        )
-        return 1
-    args = ["worktree", "remove", str(dest)]
-    if force:
-        args.append("--force")
-    _git(root, args)
+            return 1
+        args = ["worktree", "remove", str(dest)]
+        if force:
+            args.append("--force")
+        _git(root, args)
+    else:
+        _git(root, ["worktree", "prune"])
+        if _registered(root, dest):
+            _git(root, ["worktree", "remove", "--force", str(dest)])
+        else:
+            print(json.dumps({"ok": True, "path": _portable(dest), "removed": False, "reason": "absent"}))
+            return 0
     _git(root, ["branch", "-D" if force else "-d", branch], check=False)
     print(json.dumps({"ok": True, "path": _portable(dest), "removed": True, "branch": branch}))
     return 0
@@ -216,8 +238,11 @@ def selftest() -> int:
         "GIT_COMMITTER_EMAIL": "selftest@example.invalid",
     }
     try:
-        subprocess.run(["git", "init", str(tmp)], check=True, capture_output=True, text=True)
-        _git(tmp, ["checkout", "-b", "main"], extra_env=env)
+        init = subprocess.run(
+            ["git", "init", "-b", "main", str(tmp)], capture_output=True, text=True
+        )
+        if init.returncode != 0:
+            subprocess.run(["git", "init", str(tmp)], check=True, capture_output=True, text=True)
         _git(tmp, ["commit", "--allow-empty", "-m", "init"], extra_env=env)
         rc = add(str(tmp), "review-p3", "agent-a")
         if rc != 0:
@@ -228,6 +253,13 @@ def selftest() -> int:
         rc = add(str(tmp), "review-p3", "agent-b")
         if rc != 1:
             raise SystemExit(f"second add should block, got {rc}")
+        shutil.rmtree(dest, ignore_errors=True)
+        rc = remove(str(tmp), "review-p3", force=False)
+        if rc != 0:
+            raise SystemExit(f"stale remove failed: {rc}")
+        rc = add(str(tmp), "review-p3", "agent-a")
+        if rc != 0:
+            raise SystemExit(f"add after stale remove failed: {rc}")
         rc = remove(str(tmp), "review-p3", force=False)
         if rc != 0:
             raise SystemExit(f"clean remove failed: {rc}")

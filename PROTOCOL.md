@@ -46,7 +46,7 @@ Rules:
 - TTL default 30 minutes. Crashed holders expire. Do not treat an expired row as live.
 - Advisory only. The row is the truth agents agreed to check. If a holder ignores it, next step is git worktrees, not a heavier lock product.
 - Lease DB is local (`~/.agents/leases.sqlite`). Never commit it.
-- Lease keys are portable (`~/...` or `workspace/<repo>/...`). The tool resolves the file locally, then stores that portable key, so two machines that keep the same repo under different parent folders still share one name in this handbook.
+- Lease keys are portable. A path that contains a `workspace` folder is stored as `workspace/<repo>/...` even when that folder sits under home, so a Windows `D:\workspace\app` and a Mac `~/workspace/app` share one name. Other home files use `~/...`.
 
 ## Worktree (step 2, this machine)
 
