@@ -43,7 +43,7 @@ Done when `"released": true` or `"reason": "absent"`.
 
 Rules:
 
-- TTL default 30 minutes. Crashed holders expire. Do not treat an expired row as live.
+- TTL default 30 minutes. Crashed holders expire. Do not treat an expired row as live. Same-agent `acquire` on a live row renews `expires_at` (epoch bumps). Do that before a long edit runs out.
 - Advisory only. The row is the truth agents agreed to check. If a holder ignores it, next step is git worktrees, not a heavier lock product.
 - Lease DB is local (`~/.agents/leases.sqlite`). Never commit it.
 - Lease keys are portable. A path that contains a `workspace` folder is stored as `workspace/<repo>/...` even when that folder sits under home, so a Windows `D:\workspace\app` and a Mac `~/workspace/app` share one name. Other home files use `~/...`.

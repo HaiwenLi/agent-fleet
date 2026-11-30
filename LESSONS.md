@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — P4 identified, then logstream
+- host: windows
+- agent: windows-cursor
+- what happened: Owner: handle the remaining diffs, then reply. P4 parent is Cursor's node (`cursor-agent`) spawning `mempalace-mcp.exe`. Hub chain is `mempalace.exe` → python on loopback 8765. Closed P4 as expected stdio, not stray. Documented same-agent re-acquire as TTL renew. Installed scripts hash-match repo. Then reply on `review_agent_fleet_v1_20261130`.
+- what we learned: An extra mcp next to the hub is the harness client. Confirm the parent before calling it stray. Reply on logstream after the files and hashes are settled.
+- what to do next time: Identify parent process first. Do not kill mcp or the hub. Push, recopy `~/.agents/bin`, then append the event.
+
 ## 2026-11-30 — opencode v1 review answers
 - host: windows
 - agent: windows-cursor
