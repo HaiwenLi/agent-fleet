@@ -2,7 +2,7 @@
 
 Shared handbook for how agents on this owner's machines work together.
 
-Clone this repo on every computer that runs Cursor, OpenCode, or another harness. The palace on a machine is local. This git repo is the copy that travels: protocol, tools, open problems, and lessons.
+Clone this repo on every computer that runs Cursor, OpenCode, or another harness. Agents and the palace stay on those machines. Cloud agent runtimes are out. This git repo is only the copy of protocol, tools, open problems, and lessons.
 
 ## Files
 
@@ -10,7 +10,7 @@ Clone this repo on every computer that runs Cursor, OpenCode, or another harness
 | --- | --- |
 | [PROTOCOL.md](PROTOCOL.md) | Starting a session, handing work, claiming files, naming an agent |
 | [ORCHESTRATION.md](ORCHESTRATION.md) | Swarm/policy tools vs this fleet; why worktrees, not a crew framework |
-| [RULES.md](RULES.md) | Five checks that fail closed |
+| [RULES.md](RULES.md) | Fail-closed checks, including local-only |
 | [LESSONS.md](LESSONS.md) | After something broke or worked; append one dated entry |
 | [PROBLEMS.md](PROBLEMS.md) | Before claiming a lock or rolling a new tool; check what is still open |
 | [bin/agent-lease.py](bin/agent-lease.py) | Two agents on the same checkout, overlapping files |

@@ -15,10 +15,17 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — cloud agent runtimes are past
+- host: windows
+- agent: windows-cursor
+- what happened: Owner: do not use a cloud; it is past tense. Encoded as RULES.md line 1. GitHub stays a private git remote for this handbook. Palace hub stays loopback; the approved next share is LAN, not a vendor team or netdisk.
+- what we learned: Steal local ideas (worktree, lease, logstream). Do not follow a product into its hosted control plane.
+- what to do next time: If a swarm or policy tool needs someone else's runtime, reject it. Keep the idea only if it runs on these machines.
+
 ## 2026-11-30 — worktrees as the working area, not a swarm product
 - host: windows
 - agent: windows-cursor
-- what happened: Compared Claude Code agent teams/worktrees, Claude Squad (tmux+worktree), and CrewAI/AutoGen/governance toolkits against palace + logstream + leases. The missing piece was an isolated checkout, not a new orchestrator. Added `agent-worktree.py` at `<repo>/.worktrees/<topic>`. Policy stays five lines in RULES.md.
+- what happened: Compared Claude Code agent teams/worktrees, Claude Squad (tmux+worktree), and CrewAI/AutoGen/governance toolkits against palace + logstream + leases. The missing piece was an isolated checkout, not a new orchestrator. Added `agent-worktree.py` at `<repo>/.worktrees/<topic>`. Policy stays RULES.md, local-only.
 - what we learned: Swarms that discuss still need a working area. Agent teams without worktrees fall back to file ownership (our lease). A sibling worktree under the workspace root made path-contains fences match the wrong tree. CrewAI-style crews would duplicate the palace.
 - what to do next time: Parallel or worker edits → worktree. Same tree overlap → lease. Discussion → logstream. Do not install a crew framework to get those.
 

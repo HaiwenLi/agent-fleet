@@ -97,7 +97,7 @@ Palace and leases do not leave the machine.
 3. Commit and push the same day.
 4. On the other computer, `git pull` before following protocol.
 
-LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is not rolled out. Until then, this git repo is the cross-computer share.
+LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is not rolled out. No netdisk, no cloud palace. Until the LAN hub exists, this **private git repo** is the cross-computer copy of protocol and lessons. Agents still run on each machine.
 
 ## What is true, false, or next
 
@@ -113,6 +113,7 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 - Standing up a second palace as the "other point".
 - Mesh peers as a live channel (the list is empty).
 - `loto` / `lockage` as the file lock. First is unused; second is a different problem.
+- A cloud agent team, cloud project, or netdisk as the shared brain. Hub is local; the next share is LAN, not a vendor runtime.
 
 **Next, one step at a time**
 
@@ -140,3 +141,4 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 | lockage | Heavy; aimed at a different locking problem |
 | Extra palace / palace-eg | Snapshot, not a live brain |
 | CrewAI / AutoGen / experimental Agent Teams | Different runtime; would duplicate palace + logstream |
+| Vendor-hosted agent teams / cloud projects | Owner: cloud is past. Agents stay on these machines |
