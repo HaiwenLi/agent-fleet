@@ -47,11 +47,9 @@ def _portable(resolved: Path) -> str:
         return resolved.as_posix()
 
 
-def _slug(topic: str) -> str:
+def _slug(topic: str) -> str | None:
     text = SLUG.sub("-", topic.strip().lower()).strip("-")
-    if not text:
-        raise SystemExit(2)
-    return text
+    return text or None
 
 
 def _git(repo: Path, args: list[str], check: bool = True, extra_env: dict | None = None):
@@ -116,6 +114,9 @@ def _branch(topic: str) -> str:
 
 def add(repo: str, topic: str, agent: str) -> int:
     topic = _slug(topic)
+    if not topic:
+        print(json.dumps({"ok": False, "reason": "empty_topic"}))
+        return 2
     root = _repo_root(_resolved(repo))
     dest = _worktree_path(root, topic)
     branch = _branch(topic)
@@ -197,6 +198,9 @@ def _registered(root: Path, dest: Path) -> bool:
 
 def remove(repo: str, topic: str, force: bool) -> int:
     topic = _slug(topic)
+    if not topic:
+        print(json.dumps({"ok": False, "reason": "empty_topic"}))
+        return 2
     root = _repo_root(_resolved(repo))
     dest = _worktree_path(root, topic)
     branch = _branch(topic)
@@ -244,6 +248,9 @@ def selftest() -> int:
         if init.returncode != 0:
             subprocess.run(["git", "init", str(tmp)], check=True, capture_output=True, text=True)
         _git(tmp, ["commit", "--allow-empty", "-m", "init"], extra_env=env)
+        rc = add(str(tmp), "中文名", "agent-a")
+        if rc != 2:
+            raise SystemExit(f"non-ascii topic should be empty_topic, got {rc}")
         rc = add(str(tmp), "review-p3", "agent-a")
         if rc != 0:
             raise SystemExit(f"add failed: {rc}")

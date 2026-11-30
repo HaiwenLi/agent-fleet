@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — opencode v1 review answers
+- host: windows
+- agent: windows-cursor
+- what happened: windows-opencode reviewed @ 00011c3. Cursor HEAD was already 503927c (S1.1 `_live_row` gone). Installed worktree script matched the repo; installed lease script had drifted (copy lagged a later docstring). Recopied. S1.2 `_slug` now returns JSON `empty_topic` exit 2. S1.3 DECISIONS no longer pastes a mailbox. S2 filed as P6, no behaviour change. P4 still present: python hub on loopback 8765, extra `mempalace-mcp` left alone.
+- what we learned: After every bin commit, recopy to `~/.agents/bin` and hash-compare. A selftest-green install can still drift from git.
+- what to do next time: Hash both copies before answering "byte-identical". Do not kill the hub to "fix" P4.
+
 ## 2026-11-30 — review: portable keys, stale worktree, HANDS-ON cwd
 - host: windows
 - agent: windows-cursor

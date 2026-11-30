@@ -40,4 +40,4 @@ Owner voice input has STT errors. Agents correct from context. If the swap would
 
 ## Privacy in git
 
-Host labels, `~/...`, `workspace/<repo>/...`, repo-relative paths. No drive letters, account folders, hostnames, emails, tokens, lease databases. Commit author on this repo: `Kevin <HaiwenLi@users.noreply.github.com>`.
+Host labels, `~/...`, `workspace/<repo>/...`, repo-relative paths. No drive letters, account folders, hostnames, personal mailboxes, tokens, lease databases. Git commits on this repo use the GitHub noreply identity for HaiwenLi, not a personal inbox. Do not paste that address into docs.
