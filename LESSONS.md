@@ -2,7 +2,7 @@
 
 Append-only. Newest entry at the top. One entry = one dated block.
 
-Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths are `~/...` or repo-relative.
+Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths are `~/...`, `workspace/<repo>/...`, or repo-relative. No drive letters.
 
 ```
 ## YYYY-MM-DD — short title
@@ -19,7 +19,7 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 - host: windows
 - agent: windows-cursor
 - what happened: File collision was the remaining lock problem after the palace hub already serialized palace writes. Stood up `agent-lease.py` (stdlib SQLite, TTL 30 min, `BEGIN IMMEDIATE`). Wrote this repo so other computers follow the same protocol and collect failures here instead of in chat.
-- what we learned: Palace lock ≠ project-file lock. Cross-computer share is git until LAN hub exists. A second palace is not a tunnel.
+- what we learned: Palace lock ≠ project-file lock. Cross-computer share is git until LAN hub exists. A second palace is not a tunnel. Handbook and lease keys use `~/...` or `workspace/<repo>/...` so a drive letter on one PC does not contradict another.
 - what to do next time: Pull this repo on the other machine before inventing another channel. Acquire a lease before two harnesses edit the same path. Append here the same day something breaks.
 
 ## 2026-10-27 — palace-eg freeze

@@ -10,10 +10,15 @@ BEGIN IMMEDIATE serializes concurrent claims (same pattern as the
 public SQLite-CAS write-ups; no extra package).
 
 Usage:
-    python ~/.agents/bin/agent-lease.py acquire <path> --agent windows-cursor --intent "fix P3"
-    python ~/.agents/bin/agent-lease.py release <path> --agent windows-cursor
+    python ~/.agents/bin/agent-lease.py acquire <path> --agent <identity> --intent "fix P3"
+    python ~/.agents/bin/agent-lease.py release <path> --agent <identity>
     python ~/.agents/bin/agent-lease.py status [<path>]
     python ~/.agents/bin/agent-lease.py selftest
+
+Stored keys are portable: ~/... under home, workspace/<repo>/... under a
+folder named workspace. Drive letters and account directories stay out of
+the key so the same project on another computer does not look like a
+different path. The SQLite file itself is still local and untracked.
 
 Exit: 0 ok, 1 blocked / not holder, 2 bad args, 4 io error.
 """
@@ -45,8 +50,26 @@ def _parse_iso(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def _resolved(path: str) -> Path:
+    return Path(path).expanduser().resolve()
+
+
+def _portable(resolved: Path) -> str:
+    """Home-relative or workspace-relative posix. Not a drive letter."""
+    home = Path.home().resolve()
+    try:
+        return "~/" + resolved.relative_to(home).as_posix()
+    except ValueError:
+        pass
+    parts = resolved.parts
+    if "workspace" in parts:
+        i = parts.index("workspace")
+        return "/".join(parts[i:])
+    return resolved.as_posix()
+
+
 def _norm(path: str) -> str:
-    return str(Path(path).expanduser().resolve())
+    return _portable(_resolved(path))
 
 
 def _connect(db: Path) -> sqlite3.Connection:

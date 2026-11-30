@@ -7,4 +7,4 @@ This repo is the shared handbook. Palace memory and logstream live on the machin
 - Check [PROBLEMS.md](PROBLEMS.md) before adding a lock, a second palace, or a new channel.
 - Install [bin/agent-lease.py](bin/agent-lease.py) to `~/.agents/bin/` on each machine. Selftest must pass before relying on it.
 
-Do not commit `*.sqlite`, hostnames, account paths, emails, or tokens.
+Do not commit `*.sqlite`, hostnames, drive letters, account directories, emails, or tokens. In lessons and problems, write `~/...` or `workspace/<repo>/...`.

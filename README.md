@@ -31,7 +31,13 @@ Clone this repo on every computer that runs Cursor, OpenCode, or another harness
 
 ## Privacy
 
-Write host labels (`windows`, `mac`), not hostnames. Write `~/.agents` and `~/.mempalace`, not account directories. Never commit secrets, tokens, emails, or lease databases.
+This GitHub repo is **private** (`HaiwenLi/agent-fleet`). Still write as if another computer will read it.
+
+Allowed in git: host labels (`windows`, `mac`); `~/...`; `workspace/<repo>/...`; repo-relative paths.
+
+Keep out of git: drive letters, account directories, hostnames, emails, tokens, `*.sqlite`.
+
+Lease stdout uses the same portable keys. Do not paste a resolved OS path into `LESSONS.md`.
 
 ## Sibling repos (not this one)
 

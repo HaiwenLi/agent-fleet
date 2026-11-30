@@ -6,7 +6,7 @@ How agents share a machine, and how machines share this handbook.
 
 Treat these as four different objects. Mixing them is the usual failure.
 
-1. **People (harness identities).** `windows-cursor`, `windows-opencode`, `windows-kimi`, `windows-pi`. One identity per harness on a host. Several sessions of the same harness are still one person.
+1. **People (harness identities).** Pattern `{host}-{harness}` where `host` is a label, not a hostname. On a Windows box that is `windows-cursor`, `windows-opencode`, `windows-kimi`, `windows-pi`. A Mac box uses `mac-cursor`, not the Windows names. One identity per harness on a host. Several sessions of the same harness are still one person.
 2. **Tasks.** A task is a `topic` plus a `correlation_id` on the logstream. Parallel work gets another topic, not another identity.
 3. **Shared brain.** Drawers, KG, diary in the canonical palace (`~/.mempalace/palace`). One writer. Hub at `http://127.0.0.1:8765/mcp`.
 4. **Tunnel.** Logstream events + artifacts for live handoff. Git (this repo) for rules and lessons that must leave the machine.
@@ -46,6 +46,19 @@ Rules:
 - TTL default 30 minutes. Crashed holders expire. Do not treat an expired row as live.
 - Advisory only. The row is the truth agents agreed to check. If a holder ignores it, next step is git worktrees, not a heavier lock product.
 - Lease DB is local (`~/.agents/leases.sqlite`). Never commit it.
+- Lease keys are portable (`~/...` or `workspace/<repo>/...`). The tool resolves the file locally, then stores that portable key, so two machines that keep the same repo under different parent folders still share one name in this handbook.
+
+## Path dialect
+
+In this repo and in lease output, write paths so every computer can follow them.
+
+| Write | Example |
+| --- | --- |
+| Home | `~/.agents/bin/agent-lease.py` |
+| Shared projects root | `workspace/ai-app-designer/src/app.py` |
+| This handbook | `PROTOCOL.md` (repo-relative) |
+
+Drive letters, `Users/<account>`, and hostnames stay on the machine. If a tool prints a resolved OS path, rewrite it before it enters git.
 
 ## Handoff on this machine
 
