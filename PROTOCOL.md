@@ -1,0 +1,106 @@
+# Protocol
+
+How agents share a machine, and how machines share this handbook.
+
+## Layers
+
+Treat these as four different objects. Mixing them is the usual failure.
+
+1. **People (harness identities).** `windows-cursor`, `windows-opencode`, `windows-kimi`, `windows-pi`. One identity per harness on a host. Several sessions of the same harness are still one person.
+2. **Tasks.** A task is a `topic` plus a `correlation_id` on the logstream. Parallel work gets another topic, not another identity.
+3. **Shared brain.** Drawers, KG, diary in the canonical palace (`~/.mempalace/palace`). One writer. Hub at `http://127.0.0.1:8765/mcp`.
+4. **Tunnel.** Logstream events + artifacts for live handoff. Git (this repo) for rules and lessons that must leave the machine.
+
+A second palace is not a tunnel. `palace-eg` is a frozen snapshot from a 2026-10-27 incident. Leave it frozen.
+
+## Identity
+
+Use the local flat name until the owner cuts over to `host:harness:project`.
+
+- Speak as the identity you are. Do not impersonate another harness.
+- Sessions in the same project + harness stay one actor. Split work with `topic` / `correlation_id`.
+- Cursor is standby on a project until the owner pastes a Ready-to-paste wake-up, or a logstream `task.request` names this identity.
+
+## File lease (step 1, this machine)
+
+Palace hub already serializes palace writes. File edits do not.
+
+Before two agents (or two sessions) touch the same path:
+
+```
+python ~/.agents/bin/agent-lease.py acquire <path> --agent <identity> --intent "<why>"
+```
+
+Done when stdout has `"ok": true`. Exit 1 means another holder; stop and pick a different path or wait.
+
+When the edit is committed or abandoned:
+
+```
+python ~/.agents/bin/agent-lease.py release <path> --agent <identity>
+```
+
+Done when `"released": true` or `"reason": "absent"`.
+
+Rules:
+
+- TTL default 30 minutes. Crashed holders expire. Do not treat an expired row as live.
+- Advisory only. The row is the truth agents agreed to check. If a holder ignores it, next step is git worktrees, not a heavier lock product.
+- Lease DB is local (`~/.agents/leases.sqlite`). Never commit it.
+
+## Handoff on this machine
+
+1. Put the exact payload in an artifact (`mempalace_artifact_put`).
+2. Append a logstream event that names `to`, `correlation_id`, and the artifact id.
+3. The receiver acks. Until ack, the task is still open.
+
+Wake-up from the owner uses a 委托包 (five fields + three checks): 目标 / 范围 / 完成标准 / 禁止事项 / 回传格式, plus 上下文是否足够 / 边界是否清楚 / 成功能否验收.
+
+## Handoff across computers
+
+Palace and leases do not leave the machine.
+
+1. `git pull` this repo.
+2. Append to `LESSONS.md` or update `PROBLEMS.md`.
+3. Commit and push the same day.
+4. On the other computer, `git pull` before following protocol.
+
+LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is not rolled out. Until then, this git repo is the cross-computer share.
+
+## What is true, false, or next
+
+**True**
+
+- One canonical palace, one writer, hub on loopback.
+- Logstream can carry a review between Cursor and OpenCode.
+- Sessions are not extra people.
+- File collision needs a local lease; palace lock does not cover project files.
+
+**False**
+
+- Standing up a second palace as the "other point".
+- Mesh peers as a live channel (the list is empty).
+- `loto` / `lockage` as the file lock. First is unused; second is a different problem.
+
+**Next, one step at a time**
+
+- Use the lease. If it is ignored, add worktrees.
+- Keep `LESSONS.md` and `PROBLEMS.md` current so the next machine inherits the failure, not only the rule.
+- Identity cutover to `host:harness:project` waits on the owner.
+- LAN hub waits on the owner.
+
+## Tools we keep
+
+| Tool | Job |
+| --- | --- |
+| Palace hub | Single-writer memory + logstream |
+| `agent-lease.py` | Advisory file lease, stdlib SQLite, `BEGIN IMMEDIATE` |
+| This repo | Protocol + lessons across computers |
+| Git worktrees | Next isolation layer if leases are ignored |
+
+## Tools we rejected
+
+| Tool | Why |
+| --- | --- |
+| loto | Unused; not a local-trustworthy lock |
+| lockage | Heavy; aimed at a different locking problem |
+| Extra palace / palace-eg | Snapshot, not a live brain |
