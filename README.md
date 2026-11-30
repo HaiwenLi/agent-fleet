@@ -20,6 +20,8 @@ Clone this repo on every computer that runs Cursor, OpenCode, Kimi, or Pi. Agent
 | [PROBLEMS.md](PROBLEMS.md) | Before claiming a lock or rolling a new tool; check what is still open |
 | [bin/agent-lease.py](bin/agent-lease.py) | Two agents on the same checkout, overlapping files |
 | [bin/agent-worktree.py](bin/agent-worktree.py) | Parallel or worker edits: a second checkout |
+| [bin/fleet_common.py](bin/fleet_common.py) | Shared portable-key helper imported by both scripts |
+| [INVARIANTS.md](INVARIANTS.md) | Registry of rules → all their落点 → how each is verified |
 | [AGENTS.md](AGENTS.md) | Always-loaded pointer for agents working inside this repo |
 
 ## What git is for vs what the palace is for

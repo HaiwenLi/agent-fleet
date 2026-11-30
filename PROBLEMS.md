@@ -9,7 +9,7 @@ Living list. Move a row to `LESSONS.md` when it is closed. Add a row when a mach
 | P3 | 2026-11-30 | windows | LAN hub approved, not rolled out | open | Until then, this git repo is the cross-computer share |
 | P4 | 2026-11-30 | windows | Extra `mempalace-mcp` beside the loopback hub | closed | Cursor node starts `mempalace-mcp.exe` as stdio. Hub is `mempalace.exe` then python on 127.0.0.1:8765. Not stray. Do not kill either. |
 | P5 | 2026-10-27 | windows | `palace-eg` snapshot still on disk | frozen | Do not write to it |
-| P6 | 2026-11-30 | windows | Practice points from opencode v1 review — wait for a real collision | open | File-level lease friction; expired lease rows never pruned; add may reuse `wt/<topic>`; remove can drop an unmerged branch; LESSONS newest-at-top will conflict across machines. Missing-dir prune: done 503927c. TTL re-acquire: documented in PROTOCOL. |
+| P6 | 2026-11-30 | windows | Practice points from opencode v1 review — wait for a real collision | open | File-level lease friction; expired lease rows never pruned; add may reuse `wt/<topic>`; LESSONS newest-at-top will conflict across machines. Missing-dir prune: done 503927c. TTL re-acquire: documented in PROTOCOL. Duplicate `_portable` + silent unmerged-branch drop: done 2026-11-30 horizontal audit (`fleet_common.py`, remove ownership + `branch_unmerged_kept`). |
 
 ## How to add
 

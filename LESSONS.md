@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — horizontal audit: single portable-key module, worktree ownership, honest remove
+- host: windows
+- agent: windows-opencode
+- what happened: Applied the external-review lens from the task-manager retro (2026-11-30) to agent-fleet. Found: PROTOCOL.md:49 carried a drive letter in a repo that bans them; `_portable()` duplicated in both scripts and had already drifted (docstring); `remove` had no ownership while lease enforced it; `remove` reported `"removed": true` while leaving an unmerged branch; HANDS-ON install never hash-compared the installed copies; no invariant registry.
+- what we learned: The fleet's own rules drift the same way task-manager's did — same concept in two places, one silent-failure path, prose rules with no trigger point.
+- what to do next time: `fleet_common.py` is the single source for portable keys; `remove` requires `--agent` and reports `branch_unmerged_kept`; HANDS-ON hash-compares all three installed files; INVARIANTS.md registers rules → 落点 → 钉. Recopy `bin/` to `~/.agents/bin` after this commit and re-verify hashes.
+
 ## 2026-11-30 — closed = terminal ack joined by ack_of, not a raw status scan
 - host: windows
 - agent: windows-opencode

@@ -46,7 +46,7 @@ Rules:
 - TTL default 30 minutes. Crashed holders expire. Do not treat an expired row as live. Same-agent `acquire` on a live row renews `expires_at` (epoch bumps). Do that before a long edit runs out.
 - Advisory only. The row is the truth agents agreed to check. If a holder ignores it, next step is git worktrees, not a heavier lock product.
 - Lease DB is local (`~/.agents/leases.sqlite`). Never commit it.
-- Lease keys are portable. A path that contains a `workspace` folder is stored as `workspace/<repo>/...` even when that folder sits under home, so a Windows `D:\workspace\app` and a Mac `~/workspace/app` share one name. Other home files use `~/...`.
+- Lease keys are portable. A path that contains a `workspace` folder is stored as `workspace/<repo>/...` even when that folder sits under home, so the Windows and Mac clones of `workspace/app` share one name. Other home files use `~/...`.
 
 ## Worktree (step 2, this machine)
 
@@ -61,10 +61,10 @@ Done when stdout has `"ok": true` and a `path` like `workspace/<repo>/.worktrees
 When the tree is clean:
 
 ```
-python ~/.agents/bin/agent-worktree.py remove <repo> <topic>
+python ~/.agents/bin/agent-worktree.py remove <repo> <topic> --agent <identity>
 ```
 
-Done when `"removed": true` or `"reason": "absent"`. Exit 1 `"dirty"` means commit or stash first, or pass `--force` only if the work should be thrown away.
+Done when `"removed": true` or `"reason": "absent"`. Exit 1 `"dirty"` means commit or stash first, or pass `--force` only if the work should be thrown away. Ownership is advisory and local: `add` writes an owner marker under `<repo>/.worktrees/.owners/` (git-excluded), and `remove` refuses with `"not_owner"` unless the caller is the owner or passes `--force`. An unmerged branch is never silently dropped: `remove` reports `"branch_unmerged_kept"` (exit 1) with a hint to merge/push first or `--force` to delete.
 
 Do not put the worktree as a sibling under the workspace root. That layout made path-contains fences match the wrong tree.
 

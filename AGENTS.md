@@ -9,6 +9,7 @@ This repo is the shared handbook. Palace memory and logstream live on the machin
 - Same checkout, overlapping files: [bin/agent-lease.py](bin/agent-lease.py). Parallel or worker edits: [bin/agent-worktree.py](bin/agent-worktree.py).
 - Append [LESSONS.md](LESSONS.md) the same day something breaks or a workaround works. Newest entry at the top. Host label only.
 - Check [PROBLEMS.md](PROBLEMS.md) before adding a lock, a second palace, or a new channel.
-- Copy both scripts to `~/.agents/bin/` on each machine. Both selftests must pass.
+- Copy the three files (`bin/agent-lease.py`, `bin/agent-worktree.py`, `bin/fleet_common.py`) to `~/.agents/bin/` on each machine. Both selftests must pass and the installed hashes must match the repo copy.
+- [INVARIANTS.md](INVARIANTS.md) is the registry of rules → all their落点 → how each is verified. Check it before touching any落点 of a registered rule.
 
 Do not commit `*.sqlite`, hostnames, drive letters, account directories, emails, or tokens. In lessons and problems, write `~/...` or `workspace/<repo>/...`.

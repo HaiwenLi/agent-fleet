@@ -19,13 +19,13 @@ Done when you are inside the clone, `git remote -v` contains `HaiwenLi/agent-fle
 
 ## 2. Install the two scripts
 
-Python 3.10+ and `git` on PATH. Run these from **inside the clone**.
+Python 3.10+ and `git` on PATH. Run these from **inside the clone**. Three files go to `~/.agents/bin/`: the two scripts plus `fleet_common.py` (the shared portable-key module they both import).
 
 Windows (PowerShell):
 
 ```
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.agents\bin" | Out-Null
-Copy-Item .\bin\agent-lease.py, .\bin\agent-worktree.py "$env:USERPROFILE\.agents\bin\"
+Copy-Item .\bin\agent-lease.py, .\bin\agent-worktree.py, .\bin\fleet_common.py "$env:USERPROFILE\.agents\bin\"
 python "$env:USERPROFILE\.agents\bin\agent-lease.py" selftest
 python "$env:USERPROFILE\.agents\bin\agent-worktree.py" selftest
 ```
@@ -34,14 +34,28 @@ macOS / Linux:
 
 ```
 mkdir -p ~/.agents/bin
-cp ./bin/agent-lease.py ./bin/agent-worktree.py ~/.agents/bin/
+cp ./bin/agent-lease.py ./bin/agent-worktree.py ./bin/fleet_common.py ~/.agents/bin/
 python3 ~/.agents/bin/agent-lease.py selftest
 python3 ~/.agents/bin/agent-worktree.py selftest
 ```
 
 Done when each command prints `"selftest": "passed"`. Exit non-zero means stop; do not skip.
 
-After a `git pull` that changes `bin/`, copy the two scripts again and re-run selftest.
+Then verify the installed copies are byte-identical to the repo (selftest green does not prove this — a copied script can drift). Windows:
+
+```
+foreach ($n in "agent-lease.py","agent-worktree.py","fleet_common.py") { "$n: $( (Get-FileHash ".\bin\$n").Hash -eq (Get-FileHash "$env:USERPROFILE\.agents\bin\$n").Hash )" }
+```
+
+macOS / Linux:
+
+```
+for n in agent-lease.py agent-worktree.py fleet_common.py; do cmp -s "./bin/$n" "$HOME/.agents/bin/$n" && echo "$n: identical" || echo "$n: DIFFER"; done
+```
+
+Done when all three report identical (True).
+
+After a `git pull` that changes `bin/`, copy the three files again, re-run both selftests, and re-verify the hashes.
 
 ## 3. Palace hub (this machine)
 

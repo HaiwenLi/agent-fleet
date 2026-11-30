@@ -49,21 +49,10 @@ def _parse_iso(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-def _resolved(path: str) -> Path:
-    return Path(path).expanduser().resolve()
-
-
-def _portable(resolved: Path) -> str:
-    """workspace/<repo>/... wins even under home, so two machines match."""
-    parts = resolved.parts
-    if "workspace" in parts:
-        i = parts.index("workspace")
-        return "/".join(parts[i:])
-    home = Path.home().resolve()
-    try:
-        return "~/" + resolved.relative_to(home).as_posix()
-    except ValueError:
-        return resolved.as_posix()
+# Portable-key logic lives once in fleet_common.py; install copies all three
+# files side by side. Do not reimplement _portable/_resolved here.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fleet_common import _portable, _resolved
 
 
 def _norm(path: str) -> str:
