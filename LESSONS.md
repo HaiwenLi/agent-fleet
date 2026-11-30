@@ -15,6 +15,20 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — closed = terminal ack joined by ack_of, not a raw status scan
+- host: windows
+- agent: windows-opencode
+- what happened: Owner asked to "clear" finished tasks out of the logstream. The stream is append-only by design (`logstream ack` "appends event.ack, never mutates"), so originals keep `status: ready/open` forever. After 14 terminal acks (applied/superseded) across every finished loop, a naive `logstream list --status ready` still listed all of them; only a join — open event whose id has no ack with terminal status in its `ack_of` metadata — reported 0 unclosed loops.
+- what we learned: A status-only scan lies. Closure lives in the ack layer, keyed by `ack_of`, and acks written as plain status events (not `logstream ack`) can carry an empty `ack_of`.
+- what to do next time: Treat a loop as closed iff a terminal ack (`applied`/`superseded`/`failed`/`blocked`) names the event id in `ack_of`. Scan with that join, never on raw status. File terminal acks through `logstream ack` (or `event_ack`) so `ack_of` is populated. Also: pass leases absolute paths — a relative path resolved from a repo CWD under `workspace/<repo>` produced the wrong portable key once.
+
+## 2026-11-30 — Explorer clipboard state cleared file copies
+- host: windows
+- agent: windows-opencode
+- what happened: Desktop file right-click Copy appeared to work, but Paste stayed grey. Drag-and-drop still worked. A 50 ms clipboard monitor saw 4 formats after Copy, then the sequence changed and the format count dropped to 0 about 6 seconds later. Restarting Explorer restored the original Copy → wait 10 seconds → Paste test.
+- what we learned: The failure was in Explorer's clipboard state, not the keyboard or core clipboard storage. A Copy command can look successful while its data disappears; test persistence after a delay.
+- what to do next time: Save work, restart Explorer first, then rerun the exact delayed paste test. If it recurs, inspect clipboard managers and shell extensions one at a time. See RUNBOOK.md.
+
 ## 2026-11-30 — P4 identified, then logstream
 - host: windows
 - agent: windows-cursor
