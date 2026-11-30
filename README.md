@@ -9,16 +9,19 @@ Clone this repo on every computer that runs Cursor, OpenCode, or another harness
 | File | When to open |
 | --- | --- |
 | [PROTOCOL.md](PROTOCOL.md) | Starting a session, handing work, claiming files, naming an agent |
+| [ORCHESTRATION.md](ORCHESTRATION.md) | Swarm/policy tools vs this fleet; why worktrees, not a crew framework |
+| [RULES.md](RULES.md) | Five checks that fail closed |
 | [LESSONS.md](LESSONS.md) | After something broke or worked; append one dated entry |
 | [PROBLEMS.md](PROBLEMS.md) | Before claiming a lock or rolling a new tool; check what is still open |
-| [bin/agent-lease.py](bin/agent-lease.py) | Two agents might edit the same path on one machine |
+| [bin/agent-lease.py](bin/agent-lease.py) | Two agents on the same checkout, overlapping files |
+| [bin/agent-worktree.py](bin/agent-worktree.py) | Parallel or worker edits: a second checkout |
 | [AGENTS.md](AGENTS.md) | Always-loaded pointer for agents working inside this repo |
 
 ## Install on a new machine
 
 1. Clone this repo.
-2. Copy `bin/agent-lease.py` to `~/.agents/bin/agent-lease.py`.
-3. Run `python ~/.agents/bin/agent-lease.py selftest`. Done when it prints `"selftest": "passed"`.
+2. Copy `bin/agent-lease.py` and `bin/agent-worktree.py` to `~/.agents/bin/`.
+3. Run both `selftest` commands. Done when each prints `"selftest": "passed"`.
 4. Confirm the palace hub is up on this machine (`http://127.0.0.1:8765/mcp`). The palace itself is not this repo.
 5. Read `PROTOCOL.md` once. Then work.
 

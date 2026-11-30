@@ -48,6 +48,26 @@ Rules:
 - Lease DB is local (`~/.agents/leases.sqlite`). Never commit it.
 - Lease keys are portable (`~/...` or `workspace/<repo>/...`). The tool resolves the file locally, then stores that portable key, so two machines that keep the same repo under different parent folders still share one name in this handbook.
 
+## Worktree (step 2, this machine)
+
+Lease covers two identities on **one** checkout. Parallel writes, or a worker that must not touch main, need a second checkout.
+
+```
+python ~/.agents/bin/agent-worktree.py add <repo> <topic> --agent <identity>
+```
+
+Done when stdout has `"ok": true` and a `path` like `workspace/<repo>/.worktrees/<topic>`. Work only in that directory, on branch `wt/<topic>`. Merge back through git.
+
+When the tree is clean:
+
+```
+python ~/.agents/bin/agent-worktree.py remove <repo> <topic>
+```
+
+Done when `"removed": true` or `"reason": "absent"`. Exit 1 `"dirty"` means commit or stash first, or pass `--force` only if the work should be thrown away.
+
+Do not put the worktree as a sibling under the workspace root. That layout made path-contains fences match the wrong tree.
+
 ## Path dialect
 
 In this repo and in lease output, write paths so every computer can follow them.
@@ -96,10 +116,11 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 
 **Next, one step at a time**
 
-- Use the lease. If it is ignored, add worktrees.
+- Use a worktree on a real parallel task, then append LESSONS.
 - Keep `LESSONS.md` and `PROBLEMS.md` current so the next machine inherits the failure, not only the rule.
 - Identity cutover to `host:harness:project` waits on the owner.
 - LAN hub waits on the owner.
+- A YAML policy engine waits until a line in RULES.md is being ignored.
 
 ## Tools we keep
 
@@ -107,8 +128,9 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 | --- | --- |
 | Palace hub | Single-writer memory + logstream |
 | `agent-lease.py` | Advisory file lease, stdlib SQLite, `BEGIN IMMEDIATE` |
+| `agent-worktree.py` | Isolated checkout at `<repo>/.worktrees/<topic>` |
 | This repo | Protocol + lessons across computers |
-| Git worktrees | Next isolation layer if leases are ignored |
+| `agent-dispatch` | Model routing and spend rails (sibling repo) |
 
 ## Tools we rejected
 
@@ -117,3 +139,4 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 | loto | Unused; not a local-trustworthy lock |
 | lockage | Heavy; aimed at a different locking problem |
 | Extra palace / palace-eg | Snapshot, not a live brain |
+| CrewAI / AutoGen / experimental Agent Teams | Different runtime; would duplicate palace + logstream |
