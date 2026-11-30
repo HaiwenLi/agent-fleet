@@ -16,6 +16,7 @@ Clone this repo on every computer that runs Cursor, OpenCode, Kimi, or Pi. Agent
 | [ORCHESTRATION.md](ORCHESTRATION.md) | Why worktrees and leases, not a crew framework |
 | [RULES.md](RULES.md) | Fail-closed checks, including local-only and not Claude Code |
 | [LESSONS.md](LESSONS.md) | After something broke or worked; append one dated entry |
+| [RUNBOOK.md](RUNBOOK.md) | Windows Explorer file Copy works but Paste is grey; delayed clipboard failure |
 | [PROBLEMS.md](PROBLEMS.md) | Before claiming a lock or rolling a new tool; check what is still open |
 | [bin/agent-lease.py](bin/agent-lease.py) | Two agents on the same checkout, overlapping files |
 | [bin/agent-worktree.py](bin/agent-worktree.py) | Parallel or worker edits: a second checkout |
