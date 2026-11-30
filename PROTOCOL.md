@@ -118,8 +118,8 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 
 **Next, one step at a time**
 
-- Use a worktree on a real parallel task, then append LESSONS.
-- Keep `LESSONS.md` and `PROBLEMS.md` current so the next machine inherits the failure, not only the rule.
+- Test period (owner 2026-11-30): use this stack; do not add a new layer. Other computer: [HANDS-ON.md](HANDS-ON.md).
+- First real collision: lease or worktree, then append LESSONS the same day.
 - Identity cutover to `host:harness:project` waits on the owner.
 - LAN hub waits on the owner.
 - A YAML policy engine waits until a line in RULES.md is being ignored.

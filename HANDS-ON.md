@@ -1,0 +1,146 @@
+# Hands-on — another computer
+
+Do this on every machine that will run OpenCode, Cursor, Kimi, or Pi. Done when both selftests print `"selftest": "passed"`, your identity is a `{host}-{harness}` label, and `git remote -v` shows `HaiwenLi/agent-fleet`.
+
+This repo is the handbook. Agents and the palace stay on the machine. GitHub is a private copy, not a cloud team.
+
+## 1. Clone
+
+Needs GitHub CLI logged in as the owner (`gh auth status` shows `HaiwenLi`).
+
+```
+gh repo clone HaiwenLi/agent-fleet
+```
+
+Put the clone under a folder named `workspace` (example: `workspace/agent-fleet`). Portable paths in leases and lessons use that name.
+
+Done when `git -C workspace/agent-fleet remote -v` contains `HaiwenLi/agent-fleet.git` and `git status` is clean.
+
+## 2. Install the two scripts
+
+Python 3.10+ and `git` on PATH.
+
+Windows (PowerShell):
+
+```
+New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.agents\bin" | Out-Null
+Copy-Item workspace\agent-fleet\bin\agent-lease.py, workspace\agent-fleet\bin\agent-worktree.py "$env:USERPROFILE\.agents\bin\"
+python "$env:USERPROFILE\.agents\bin\agent-lease.py" selftest
+python "$env:USERPROFILE\.agents\bin\agent-worktree.py" selftest
+```
+
+macOS / Linux:
+
+```
+mkdir -p ~/.agents/bin
+cp workspace/agent-fleet/bin/agent-lease.py workspace/agent-fleet/bin/agent-worktree.py ~/.agents/bin/
+python3 ~/.agents/bin/agent-lease.py selftest
+python3 ~/.agents/bin/agent-worktree.py selftest
+```
+
+Done when each command prints `"selftest": "passed"`. Exit non-zero means stop; do not skip.
+
+After a `git pull` that changes `bin/`, copy the two scripts again and re-run selftest.
+
+## 3. Palace hub (this machine)
+
+The palace is not this repo. If this computer already has MemPalace, the hub is `http://127.0.0.1:8765/mcp` and the tree is `~/.mempalace/palace`. One writer. Do not write to `palace-eg`.
+
+Done when the hub answers on loopback, or when you record in [PROBLEMS.md](PROBLEMS.md) that this machine has no palace yet. Leases and worktrees still work without it. Logstream handoff does not.
+
+Do not stand up a second palace. Do not use a netdisk or a vendor cloud as the brain. LAN hub is approved and not rolled out — do not start it on this install.
+
+## 4. Name yourself
+
+Host label is `windows` or `mac` (or `linux`), never a hostname.
+
+| Harness | Identity on Windows | Identity on Mac |
+| --- | --- | --- |
+| OpenCode | `windows-opencode` | `mac-opencode` |
+| Cursor | `windows-cursor` | `mac-cursor` |
+| Kimi | `windows-kimi` | `mac-kimi` |
+| Pi | `windows-pi` | `mac-pi` |
+
+OpenCode owns project work. Cursor is standby until the owner pastes a 委托包 or a logstream `task.request` names Cursor. Not Claude Code. Do not install it. Do not follow `~/.claude` as a live skill root.
+
+Done when you can say the identity you will pass to `--agent` and it matches the table.
+
+## 5. Daily loop
+
+1. `git pull` in this repo. Done when fast-forward completes or already up to date.
+2. Read [RULES.md](RULES.md). Then [PROTOCOL.md](PROTOCOL.md) if the task is a handoff, a lease, or a worktree.
+3. Work.
+4. Same checkout, overlapping files:
+
+   `python ~/.agents/bin/agent-lease.py acquire <path> --agent <identity> --intent "<why>"`
+
+   Done when `"ok": true`. Exit 1: stop.
+
+5. Parallel writes, or a worker that must not touch main:
+
+   `python ~/.agents/bin/agent-worktree.py add <repo> <topic> --agent <identity>`
+
+   Done when `"ok": true`. Work only under `workspace/<repo>/.worktrees/<topic>` on branch `wt/<topic>`.
+
+6. If something broke or a workaround worked: append [LESSONS.md](LESSONS.md) (newest at top). If it is still open: a row in [PROBLEMS.md](PROBLEMS.md).
+7. `git add` those files, commit, `git push` the same day. Paths in those files are `~/...` or `workspace/<repo>/...`. No drive letters, no account folders, no hostnames, no `*.sqlite`.
+
+Owner voice input has STT errors. Correct from context. If the correction changes what you do, name the intended word once and continue.
+
+## 6. First tests (this computer, no product repo required)
+
+Lease:
+
+```
+python ~/.agents/bin/agent-lease.py selftest
+```
+
+Worktree (uses a temp git repo, then deletes it):
+
+```
+python ~/.agents/bin/agent-worktree.py selftest
+```
+
+Two identities on one sentinel (optional, when two harnesses are on this machine):
+
+```
+python ~/.agents/bin/agent-lease.py acquire ~/.agents/leases.sentinel --agent <you> --intent "handshake"
+python ~/.agents/bin/agent-lease.py acquire ~/.agents/leases.sentinel --agent <other> --intent "should block"
+python ~/.agents/bin/agent-lease.py release ~/.agents/leases.sentinel --agent <you>
+```
+
+Done when the second acquire exits 1 with `"reason": "blocked"`, and release prints `"released": true`.
+
+Do not create a worktree of a product repo until a real parallel task needs one. When it does, append LESSONS the same day.
+
+## 7. Wake Cursor (owner)
+
+Paste a 委托包. Five fields, then three checks:
+
+- 目标
+- 范围
+- 完成标准
+- 禁止事项
+- 回传格式
+
+Checks: 上下文是否足够 / 边界是否清楚 / 成功能否验收.
+
+Until that paste (or a logstream `task.request` to Cursor), Cursor does not claim OpenCode's project work.
+
+## 8. What git does not copy
+
+| Stays on the machine | Travels in this repo |
+| --- | --- |
+| Palace drawers, KG, diary, logstream | PROTOCOL, RULES, ORCHESTRATION, DECISIONS |
+| `~/.agents/leases.sqlite` | `bin/agent-lease.py`, `bin/agent-worktree.py` |
+| Worktree directories | How to create them |
+| `agent-dispatch` spend state | Pointer that spend rails exist |
+
+After install, the next machine still has an empty palace. Pull lessons from git; do not expect the other computer's drawers to be here until LAN hub exists.
+
+## If stuck
+
+1. [RULES.md](RULES.md) — fail closed.
+2. [PROBLEMS.md](PROBLEMS.md) — is this already open?
+3. [DECISIONS.md](DECISIONS.md) — did we already reject the tool you are about to add?
+4. Append LESSONS. Push. That is the handoff to the other computer.

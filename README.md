@@ -2,28 +2,24 @@
 
 Shared handbook for how agents on this owner's machines work together.
 
-Clone this repo on every computer that runs Cursor, OpenCode, or another harness. Agents and the palace stay on those machines. Cloud agent runtimes are out. This git repo is only the copy of protocol, tools, open problems, and lessons.
+Clone this repo on every computer that runs Cursor, OpenCode, Kimi, or Pi. Agents and the palace stay on those machines. This git repo is only the copy of protocol, tools, open problems, and lessons.
+
+**New machine:** start at [HANDS-ON.md](HANDS-ON.md). **What we already decided:** [DECISIONS.md](DECISIONS.md). Owner: use and test this for a while; do not add a new layer yet.
 
 ## Files
 
 | File | When to open |
 | --- | --- |
+| [HANDS-ON.md](HANDS-ON.md) | First clone on another computer; daily loop; first tests |
+| [DECISIONS.md](DECISIONS.md) | What is locked, what is rejected, test period |
 | [PROTOCOL.md](PROTOCOL.md) | Starting a session, handing work, claiming files, naming an agent |
-| [ORCHESTRATION.md](ORCHESTRATION.md) | Swarm/policy tools vs this fleet; why worktrees, not a crew framework |
-| [RULES.md](RULES.md) | Fail-closed checks, including local-only |
+| [ORCHESTRATION.md](ORCHESTRATION.md) | Why worktrees and leases, not a crew framework |
+| [RULES.md](RULES.md) | Fail-closed checks, including local-only and not Claude Code |
 | [LESSONS.md](LESSONS.md) | After something broke or worked; append one dated entry |
 | [PROBLEMS.md](PROBLEMS.md) | Before claiming a lock or rolling a new tool; check what is still open |
 | [bin/agent-lease.py](bin/agent-lease.py) | Two agents on the same checkout, overlapping files |
 | [bin/agent-worktree.py](bin/agent-worktree.py) | Parallel or worker edits: a second checkout |
 | [AGENTS.md](AGENTS.md) | Always-loaded pointer for agents working inside this repo |
-
-## Install on a new machine
-
-1. Clone this repo.
-2. Copy `bin/agent-lease.py` and `bin/agent-worktree.py` to `~/.agents/bin/`.
-3. Run both `selftest` commands. Done when each prints `"selftest": "passed"`.
-4. Confirm the palace hub is up on this machine (`http://127.0.0.1:8765/mcp`). The palace itself is not this repo.
-5. Read `PROTOCOL.md` once. Then work.
 
 ## What git is for vs what the palace is for
 
@@ -45,4 +41,5 @@ Lease stdout uses the same portable keys. Do not paste a resolved OS path into `
 ## Sibling repos (not this one)
 
 - `agent-profile` — the owner's voice and preferences across harnesses.
+- `agent-dispatch` — model routing and spend rails. Not this repo.
 - `lan-knowledge-hub` — how a palace hub might listen on the LAN. Approved, not rolled out. Until it is, git is the cross-computer share.

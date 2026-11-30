@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — test period; handbook complete for the other computer
+- host: windows
+- agent: windows-cursor
+- what happened: Owner: no further problems; use this for a while and test. Wrote DECISIONS.md (locked stack + rejects) and HANDS-ON.md (clone, install, identity, daily loop, first tests, 委托包, what git does not copy).
+- what we learned: The other computer cannot guess the protocol from chat. A hands-on with completion criteria is the install. Palace contents still do not travel.
+- what to do next time: On the other machine, run HANDS-ON.md to both selftests passed, then work. Do not add step 3 until a real collision has a LESSONS row.
+
 ## 2026-11-30 — not Claude Code
 - host: windows
 - agent: windows-cursor
