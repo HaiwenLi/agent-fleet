@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 r"""agent-worktree.py — isolated git working area for one topic.
 
-Swarm tools (Claude Code worktrees, Claude Squad) keep each agent in its
-own checkout. This is that idea on this fleet, without their TUI.
+git worktree: one checkout per topic so two agents can write without
+sharing the main tree. This fleet does not run Claude Code.
 
 The worktree sits at <repo>/.worktrees/<topic> on branch wt/<topic>.
 That stays inside the project. A sibling folder under the workspace root

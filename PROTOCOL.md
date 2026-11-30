@@ -114,6 +114,7 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 - Mesh peers as a live channel (the list is empty).
 - `loto` / `lockage` as the file lock. First is unused; second is a different problem.
 - A cloud agent team, cloud project, or netdisk as the shared brain. Hub is local; the next share is LAN, not a vendor runtime.
+- Claude Code as a harness. Owner stopped using it. Do not propose it.
 
 **Next, one step at a time**
 
@@ -140,5 +141,6 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 | loto | Unused; not a local-trustworthy lock |
 | lockage | Heavy; aimed at a different locking problem |
 | Extra palace / palace-eg | Snapshot, not a live brain |
-| CrewAI / AutoGen / experimental Agent Teams | Different runtime; would duplicate palace + logstream |
-| Vendor-hosted agent teams / cloud projects | Owner: cloud is past. Agents stay on these machines |
+| CrewAI / AutoGen | Different runtime; would duplicate palace + logstream |
+| Claude Code / Claude Squad / experimental Agent Teams | Owner does not use Claude Code. Worktrees here are git, not that CLI |
+| Vendor-hosted agent teams / cloud projects | Agents stay on these machines |

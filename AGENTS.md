@@ -1,6 +1,6 @@
 # agent-fleet — for agents
 
-This repo is the shared handbook. Palace memory and logstream live on the machine, not here. Agents run on the owner's computers. A private git remote is not a cloud brain.
+This repo is the shared handbook. Palace memory and logstream live on the machine, not here. Agents run on the owner's computers. Harnesses: OpenCode, Cursor, Kimi, Pi. Not Claude Code. A private git remote is not a cloud brain.
 
 - Follow [PROTOCOL.md](PROTOCOL.md) when starting a session, handing work, naming an identity, or claiming a file.
 - Follow [RULES.md](RULES.md) as fail-closed checks. Read [ORCHESTRATION.md](ORCHESTRATION.md) before adding a swarm framework or a second board.

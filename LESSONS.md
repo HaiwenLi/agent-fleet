@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-11-30 — not Claude Code
+- host: windows
+- agent: windows-cursor
+- what happened: Owner correction: "Claude, sorry" — the fleet does not use Claude Code (already filed 2026-11-20 and 2026-11-27). Handbook had treated Claude Code / Claude Squad as sources to follow. Rewrote ORCHESTRATION.md around git worktree + palace + logstream. RULES.md line 1 now names the live harnesses and forbids Claude Code.
+- what we learned: Worktrees are a git feature. Citing a CLI the owner dropped is the wrong authority.
+- what to do next time: OpenCode, Cursor, Kimi, Pi only. If a write-up needs a source for isolation, link git-scm worktree, not code.claude.com.
+
 ## 2026-11-30 — cloud agent runtimes are past
 - host: windows
 - agent: windows-cursor
