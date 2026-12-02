@@ -5,6 +5,7 @@ This repo is the shared handbook. Palace memory and logstream live on the machin
 - New machine or first session on a machine: [HANDS-ON.md](HANDS-ON.md) until both selftests pass.
 - Locked choices: [DECISIONS.md](DECISIONS.md). Do not add a layer during the test period.
 - Follow [PROTOCOL.md](PROTOCOL.md) when starting a session, handing work, naming an identity, or claiming a file.
+- Owner asks to pass information between agents, or says to use agent fleet for that: [PROTOCOL.md](PROTOCOL.md) "Handoff on this machine". Done when the receiver has acked.
 - Follow [RULES.md](RULES.md) as fail-closed checks. Read [ORCHESTRATION.md](ORCHESTRATION.md) before adding a swarm framework or a second board.
 - Same checkout, overlapping files: [bin/agent-lease.py](bin/agent-lease.py). Parallel or worker edits: [bin/agent-worktree.py](bin/agent-worktree.py).
 - Append [LESSONS.md](LESSONS.md) the same day something breaks or a workaround works. Newest entry at the top. Host label only.

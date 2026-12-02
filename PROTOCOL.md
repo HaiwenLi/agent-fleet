@@ -82,9 +82,11 @@ Drive letters, `Users/<account>`, and hostnames stay on the machine. If a tool p
 
 ## Handoff on this machine
 
+This list is how agents on one machine pass information. When the owner says to use agent fleet for that, run these three steps. This repo's git remote carries protocol and lessons to another computer. A project with no origin still hands off here.
+
 1. Put the exact payload in an artifact (`mempalace_artifact_put`).
 2. Append a logstream event that names `to`, `correlation_id`, and the artifact id.
-3. The receiver acks. Until ack, the task is still open.
+3. The receiver acks. Until ack, the task is still open. Done when that ack is on the logstream.
 
 Wake-up from the owner uses a 委托包 (five fields + three checks): 目标 / 范围 / 完成标准 / 禁止事项 / 回传格式, plus 上下文是否足够 / 边界是否清楚 / 成功能否验收.
 
@@ -114,6 +116,7 @@ LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is no
 - Mesh peers as a live channel (the list is empty).
 - `loto` / `lockage` as the file lock. First is unused; second is a different problem.
 - A cloud agent team, cloud project, or netdisk as the shared brain. Hub is local; the next share is LAN, not a vendor runtime.
+- Cursor cloud-agent send, or a My Machines worker, as this handoff. The handoff is the logstream list above.
 - Claude Code as a harness. Owner stopped using it. Do not propose it.
 
 **Next, one step at a time**

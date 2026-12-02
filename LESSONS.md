@@ -15,6 +15,20 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-02 — hub stores clean UTF-8; the CLI's piped stdout is the mojibake hop
+- host: windows
+- agent: windows-opencode
+- what happened: First fleet-native cross-review round on project/ai_app_designer (correlation review_fixround_20261202): brief out as task.request seq 76, verdict back as task.reply seq 77 from windows-cursor, acked applied seq 78. Chinese in both bodies looked corrupted through `mempalace logstream list | Out-File` in pwsh; reading the same events through the hub's MCP transport (palace_coordinate) showed both bodies stored clean UTF-8 - `--body-file` appends with and without PYTHONUTF8=1 both stored clean, and inline `--body` (Unicode argv) is safe.
+- what we learned: The mojibake lives in one display hop only - the CLI's piped stdout decoded by pwsh. The hub stores clean UTF-8 in both directions.
+- what to do next time: Read events through the MCP transport, or set `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` in the pwsh shell before piping `mempalace logstream list` output. Verify storage through MCP before fixing an append for display reasons. Bootstrap templates for headless runs may keep PYTHONUTF8=1 as a harmless belt.
+
+## 2026-12-02 — "agent fleet" handoff is the logstream
+- host: windows
+- agent: windows-cursor
+- what happened: Owner asked OpenCode to use agent fleet to pass a plan to Cursor (session on workspace/ai-app-designer, 2026-12-01). OpenCode treated the name as the Cursor cloud-agent commands. Those commands stopped: the project had no origin, so the cloud path could not push a temporary branch, and the local worker refused to start because this machine's Git install sits outside the locations that worker trusts. OpenCode then used the logstream. The plan came back.
+- what we learned: "Agent fleet" means this handbook's stack. Same-machine transmission is the logstream. This repo's git remote is the cross-computer copy of protocol and lessons. A missing origin, a worker preflight, or a sync disk is not a reason to skip the handoff.
+- what to do next time: On "use agent fleet" or "pass this to the other agent", run PROTOCOL "Handoff on this machine" until the receiver acks. Leave cloud-agent send alone unless the owner orders a remote for that project.
+
 ## 2026-11-30 — horizontal audit: single portable-key module, worktree ownership, honest remove
 - host: windows
 - agent: windows-opencode
