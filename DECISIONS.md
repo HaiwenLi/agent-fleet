@@ -7,7 +7,8 @@ Locked in 2026-11-30. Change only by appending [LESSONS.md](LESSONS.md) and edit
 | Layer | Tool | Job |
 | --- | --- | --- |
 | Memory | Canonical palace `~/.mempalace/palace`, hub `http://127.0.0.1:8765/mcp` | Lessons, KG, diary on this machine |
-| Live talk / handoff | Logstream + artifacts (RFC 003) | `task.request` / ack. Sessions are topics, not extra people |
+| Live talk / handoff | Logstream + artifacts (RFC 003) | `task.request` / `task.reply` / ack. Sessions are topics, not extra people |
+| Handoff command | `agent-handoff.py` | `send` / `inbox` / `reply` / `ack` from the project directory. OpenCode and Cursor both run it |
 | Same checkout | `agent-lease.py` | Advisory SQLite lease, TTL 30 min, `BEGIN IMMEDIATE` |
 | Parallel / worker writes | `agent-worktree.py` | `workspace/<repo>/.worktrees/<topic>`, branch `wt/<topic>` |
 | Spend | Sibling `agent-dispatch` | Subscription default, no silent credit, no `--auto` unless asked |
@@ -33,6 +34,7 @@ Owner 2026-11-30: no further design until we use this for a while and test it.
 - Other computer: follow [HANDS-ON.md](HANDS-ON.md).
 - First real collision: lease or worktree, then a LESSONS entry the same day.
 - Do not add a step 3 tool in the meantime.
+- 2026-12-02: owner asked for one command both harnesses run on a project. `agent-handoff.py` calls this logstream. It is not a new channel.
 
 ## Voice
 

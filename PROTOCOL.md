@@ -82,13 +82,11 @@ Drive letters, `Users/<account>`, and hostnames stay on the machine. If a tool p
 
 ## Handoff on this machine
 
-This list is how agents on one machine pass information. When the owner says to use agent fleet for that, run these three steps. This repo's git remote carries protocol and lessons to another computer. A project with no origin still hands off here.
+This is how OpenCode and Cursor pass work on a project. From that project's directory, run `python ~/.agents/bin/agent-handoff.py`. The palace logstream stores the task. This repo's git remote carries protocol and lessons to another computer. A project with no origin still hands off here.
 
-1. Put the exact payload in an artifact (`mempalace_artifact_put`).
-2. Append a logstream event that names `to`, `correlation_id`, and the artifact id.
-3. The receiver acks. Until ack, the task is still open. Done when that ack is on the logstream.
-
-Wake-up from the owner uses a 委托包 (five fields + three checks): 目标 / 范围 / 完成标准 / 禁止事项 / 回传格式, plus 上下文是否足够 / 边界是否清楚 / 成功能否验收.
+1. Sender: `send --from <identity> --to <identity> --goal "..." --done "..."`. The goal is the 委托包 (目标 / 范围 / 完成标准 / 禁止事项 / 回传格式). Done when stdout contains `"handoff"`.
+2. Receiver: `inbox --agent <identity>`, then do the work the goal names.
+3. Receiver: `reply --agent <identity> --event <id> --body "..."`. That appends `task.reply` on the request's correlation and acks the reply. Done when `inbox` for that identity no longer lists the request. `ack` remains for `claimed`, `blocked`, or `failed`, and for a terminal ack of the request itself. A terminal ack also closes a request when it shares that request's correlation. A claimed ack leaves the request listed.
 
 ## Handoff across computers
 

@@ -18,6 +18,7 @@ Clone this repo on every computer that runs Cursor, OpenCode, Kimi, or Pi. Agent
 | [LESSONS.md](LESSONS.md) | After something broke or worked; append one dated entry |
 | [RUNBOOK.md](RUNBOOK.md) | Windows Explorer file Copy works but Paste is grey; delayed clipboard failure |
 | [PROBLEMS.md](PROBLEMS.md) | Before claiming a lock or rolling a new tool; check what is still open |
+| [bin/agent-handoff.py](bin/agent-handoff.py) | OpenCode and Cursor passing a task on a project |
 | [bin/agent-lease.py](bin/agent-lease.py) | Two agents on the same checkout, overlapping files |
 | [bin/agent-worktree.py](bin/agent-worktree.py) | Parallel or worker edits: a second checkout |
 | [bin/fleet_common.py](bin/fleet_common.py) | Shared portable-key helper imported by both scripts |

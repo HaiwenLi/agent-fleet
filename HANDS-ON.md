@@ -1,6 +1,6 @@
 # Hands-on — another computer
 
-Do this on every machine that will run OpenCode, Cursor, Kimi, or Pi. Done when both selftests print `"selftest": "passed"`, your identity is a `{host}-{harness}` label, and `git remote -v` shows `HaiwenLi/agent-fleet`.
+Do this on every machine that will run OpenCode, Cursor, Kimi, or Pi. Done when the selftests print `"selftest": "passed"`, your identity is a `{host}-{harness}` label, and `git remote -v` shows `HaiwenLi/agent-fleet`.
 
 This repo is the handbook. Agents and the palace stay on the machine. GitHub is a private copy, not a cloud team.
 
@@ -17,26 +17,28 @@ The parent folder must be named `workspace`. Portable keys use that name, even i
 
 Done when you are inside the clone, `git remote -v` contains `HaiwenLi/agent-fleet.git`, and `git status` is clean.
 
-## 2. Install the two scripts
+## 2. Install the scripts
 
-Python 3.10+ and `git` on PATH. Run these from **inside the clone**. Three files go to `~/.agents/bin/`: the two scripts plus `fleet_common.py` (the shared portable-key module they both import).
+Python 3.10+ and `git` on PATH. Run these from **inside the clone**. Four files go to `~/.agents/bin/`: `agent-lease.py`, `agent-worktree.py`, `agent-handoff.py`, and `fleet_common.py` (the shared portable-key module the first two import). `agent-handoff.py` also needs the `mempalace` command on PATH. Leases and worktrees still run without it. Handoff does not.
 
 Windows (PowerShell):
 
 ```
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.agents\bin" | Out-Null
-Copy-Item .\bin\agent-lease.py, .\bin\agent-worktree.py, .\bin\fleet_common.py "$env:USERPROFILE\.agents\bin\"
+Copy-Item .\bin\agent-lease.py, .\bin\agent-worktree.py, .\bin\agent-handoff.py, .\bin\fleet_common.py "$env:USERPROFILE\.agents\bin\"
 python "$env:USERPROFILE\.agents\bin\agent-lease.py" selftest
 python "$env:USERPROFILE\.agents\bin\agent-worktree.py" selftest
+python "$env:USERPROFILE\.agents\bin\agent-handoff.py" selftest
 ```
 
 macOS / Linux:
 
 ```
 mkdir -p ~/.agents/bin
-cp ./bin/agent-lease.py ./bin/agent-worktree.py ./bin/fleet_common.py ~/.agents/bin/
+cp ./bin/agent-lease.py ./bin/agent-worktree.py ./bin/agent-handoff.py ./bin/fleet_common.py ~/.agents/bin/
 python3 ~/.agents/bin/agent-lease.py selftest
 python3 ~/.agents/bin/agent-worktree.py selftest
+python3 ~/.agents/bin/agent-handoff.py selftest
 ```
 
 Done when each command prints `"selftest": "passed"`. Exit non-zero means stop; do not skip.
@@ -44,18 +46,18 @@ Done when each command prints `"selftest": "passed"`. Exit non-zero means stop; 
 Then verify the installed copies are byte-identical to the repo (selftest green does not prove this — a copied script can drift). Windows:
 
 ```
-foreach ($n in "agent-lease.py","agent-worktree.py","fleet_common.py") { "$n: $( (Get-FileHash ".\bin\$n").Hash -eq (Get-FileHash "$env:USERPROFILE\.agents\bin\$n").Hash )" }
+foreach ($n in "agent-lease.py","agent-worktree.py","agent-handoff.py","fleet_common.py") { "$n: $( (Get-FileHash ".\bin\$n").Hash -eq (Get-FileHash "$env:USERPROFILE\.agents\bin\$n").Hash )" }
 ```
 
 macOS / Linux:
 
 ```
-for n in agent-lease.py agent-worktree.py fleet_common.py; do cmp -s "./bin/$n" "$HOME/.agents/bin/$n" && echo "$n: identical" || echo "$n: DIFFER"; done
+for n in agent-lease.py agent-worktree.py agent-handoff.py fleet_common.py; do cmp -s "./bin/$n" "$HOME/.agents/bin/$n" && echo "$n: identical" || echo "$n: DIFFER"; done
 ```
 
-Done when all three report identical (True).
+Done when all four report identical (True).
 
-After a `git pull` that changes `bin/`, copy the three files again, re-run both selftests, and re-verify the hashes.
+After a `git pull` that changes `bin/`, copy the four files again, re-run the selftests, and re-verify the hashes.
 
 ## 3. Palace hub (this machine)
 
@@ -114,6 +116,12 @@ Worktree (uses a temp git repo, then deletes it):
 
 ```
 python ~/.agents/bin/agent-worktree.py selftest
+```
+
+Handoff (temp git repo, no palace call):
+
+```
+python ~/.agents/bin/agent-handoff.py selftest
 ```
 
 Two identities on one sentinel (optional, when two harnesses are on this machine):

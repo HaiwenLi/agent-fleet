@@ -9,7 +9,7 @@ Owner rules: agents stay on these machines (loopback hub now, LAN later). Claude
 | Need | This fleet |
 | --- | --- |
 | Shared brain / lessons | Palace drawers, KG, diary |
-| Discuss and hand off live | Logstream events + artifacts |
+| Discuss and hand off live | Logstream events + artifacts, run as `agent-handoff.py` |
 | Who is speaking | `{host}-{harness}` identity |
 | Same checkout, overlapping files | `agent-lease.py` (step 1) |
 | Isolated working area | `agent-worktree.py` (step 2) — [git worktree](https://git-scm.com/docs/git-worktree) |

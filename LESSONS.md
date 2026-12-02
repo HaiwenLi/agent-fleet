@@ -15,6 +15,20 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-02 — inbox stayed open after a reply was acked
+- host: windows
+- agent: windows-cursor
+- what happened: The finished review on project/ai_app_designer acked the `task.reply`, not the `task.request`. Both events share one correlation. `inbox` only closed a request when `ack_of` was the request id, so that finished request stayed listed. There was also no `reply` subcommand, so the receiver could not write the reply the round actually used.
+- what we learned: A terminal ack closes the request when it names that request or shares its correlation. `claimed` does not. `reply` appends `task.reply` on that correlation and then acks the reply.
+- what to do next time: Receiver runs `reply --event <id> --body "..."`. Done when `inbox` no longer lists that request.
+
+## 2026-12-02 — handoff command both harnesses can run
+- host: windows
+- agent: windows-cursor
+- what happened: Owner asked to change this repo so OpenCode and Cursor can collaborate on project repos. Cursor's session had no MemPalace tools, so it could not read a logstream event. Both harnesses can run a shell command. Added `agent-handoff.py` (`send`, `inbox`, `ack`) calling the mempalace CLI. `send` reads the project directory's branch and HEAD, so a repo with no origin still hands off. Printed JSON is ASCII-safe so a pwsh pipe does not depend on the console code page. Selftest passed.
+- what we learned: The shared tool has to be a command both harnesses already know how to run. An MCP connection on one harness does not reach the other.
+- what to do next time: From the project directory, `send`, then the receiver's `inbox`, then `ack`. Copy the script to `~/.agents/bin` with the other fleet files and hash-compare.
+
 ## 2026-12-02 — hub stores clean UTF-8; the CLI's piped stdout is the mojibake hop
 - host: windows
 - agent: windows-opencode
