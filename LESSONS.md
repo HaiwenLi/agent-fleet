@@ -15,6 +15,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-02 — inbox crashed on UTF-8 from the palace CLI
+- host: windows
+- agent: windows-cursor
+- what happened: `agent-handoff.py inbox` died while reading `mempalace` stdout. Python's text mode used the console code page. The CLI writes UTF-8, and a stored Chinese body contained a byte that code page rejects. The reader thread raised, stdout became empty, and the command then failed on that empty string.
+- what we learned: ASCII-safe output is not enough. The command must also decode the palace CLI as UTF-8, then print its own JSON with non-ASCII escaped.
+- what to do next time: Keep `PYTHONUTF8=1` on the CLI child and `encoding="utf-8"` on the capture. Re-run `inbox` against the live palace after any change to that capture.
+
 ## 2026-12-02 — inbox stayed open after a reply was acked
 - host: windows
 - agent: windows-cursor

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,29 @@ def _emit(payload: dict, code: int) -> int:
 
 def _mempalace() -> str | None:
     return shutil.which("mempalace")
+
+
+def _spawn_mempalace(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run the CLI and decode its stdout as UTF-8.
+
+    On this Windows host, text=True uses the console code page (gbk). The CLI
+    writes UTF-8, including Chinese stored in the logstream, and that decode
+    raises before any JSON is parsed.
+    """
+    exe = _mempalace()
+    if not exe:
+        return None
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return subprocess.run(
+        [exe, *argv],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -190,10 +214,9 @@ def _parse_json(text: str) -> dict:
 def _run_mempalace(argv: list[str], dry_run: bool) -> int:
     if dry_run:
         return _emit({"ok": True, "dry_run": True, "argv": argv}, 0)
-    exe = _mempalace()
-    if not exe:
+    proc = _spawn_mempalace(argv)
+    if proc is None:
         return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
-    proc = subprocess.run([exe, *argv], capture_output=True, text=True)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         return _emit({"ok": False, "reason": "mempalace_failed", "detail": err[:500]}, 1)
@@ -237,14 +260,16 @@ def cmd_send(args: argparse.Namespace) -> int:
 
 
 def _list(argv_tail: list[str]) -> dict:
-    exe = _mempalace()
-    if not exe:
+    proc = _spawn_mempalace(argv_tail)
+    if proc is None:
         raise RuntimeError("mempalace_missing")
-    proc = subprocess.run([exe, *argv_tail], capture_output=True, text=True)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise RuntimeError(detail[:500] or "mempalace_failed")
-    return _parse_json(proc.stdout)
+    try:
+        return _parse_json(proc.stdout or "")
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:
@@ -291,14 +316,16 @@ def cmd_inbox(args: argparse.Namespace) -> int:
 
 
 def _call_mempalace(argv: list[str]) -> dict:
-    exe = _mempalace()
-    if not exe:
+    proc = _spawn_mempalace(argv)
+    if proc is None:
         raise RuntimeError("mempalace_missing")
-    proc = subprocess.run([exe, *argv], capture_output=True, text=True)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise RuntimeError(detail[:500] or "mempalace_failed")
-    return _parse_json(proc.stdout)
+    try:
+        return _parse_json(proc.stdout or "")
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def cmd_reply(args: argparse.Namespace) -> int:
