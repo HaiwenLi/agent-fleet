@@ -19,7 +19,7 @@ Use the local flat name until the owner cuts over to `host:harness:project`.
 
 - Speak as the identity you are. Do not impersonate another harness.
 - Sessions in the same project + harness stay one actor. Split work with `topic` / `correlation_id`.
-- Cursor is standby on a project until the owner pastes a Ready-to-paste wake-up, or a logstream `task.request` names this identity.
+- While `agent-handoff.py watch` for an identity is running, a logstream `task.request` or `task.reply` addressed to it starts that agent. A pasted 委托包 remains the fallback when that watch is down.
 
 ## File lease (step 1, this machine)
 
@@ -84,9 +84,10 @@ Drive letters, `Users/<account>`, and hostnames stay on the machine. If a tool p
 
 This is how OpenCode and Cursor pass work on a project. From that project's directory, run `python ~/.agents/bin/agent-handoff.py`. The palace logstream stores the task. This repo's git remote carries protocol and lessons to another computer. A project with no origin still hands off here.
 
-1. Sender: `send --from <identity> --to <identity> --goal "..." --done "..."`. The goal is the 委托包 (目标 / 范围 / 完成标准 / 禁止事项 / 回传格式). Done when stdout contains `"handoff"`.
-2. Receiver: `inbox --agent <identity>`, then do the work the goal names.
-3. Receiver: `reply --agent <identity> --event <id> --body "..."`. That appends `task.reply` on the request's correlation and acks the reply. Done when `inbox` for that identity no longer lists the request. `ack` remains for `claimed`, `blocked`, or `failed`, and for a terminal ack of the request itself. A terminal ack also closes a request when it shares that request's correlation. A claimed ack leaves the request listed.
+1. Each identity that should receive mail has `watch --agent <identity> --workspace <projects-root>` already running. Done when its log prints `"action": "up"`. `<projects-root>` is the directory that contains the project repos.
+2. Sender: `send --from <identity> --to <identity> --goal "..." --done "..."`. The goal is the 委托包 (目标 / 范围 / 完成标准 / 禁止事项 / 回传格式). Done when stdout contains `"handoff"`. The watch starts the addressed agent. Send does not launch the peer.
+3. When that watch is down, the receiver runs `inbox --agent <identity>` and does the work the goal names.
+4. Receiver: `reply --agent <identity> --event <id> --body "..."`. That appends `task.reply` on the request's correlation and acks the reply. Done when `inbox` for that identity no longer lists the request. `ack` remains for `claimed`, `blocked`, or `failed`, and for a terminal ack of the request itself. A terminal ack also closes a request when it shares that request's correlation. A claimed ack leaves the request listed. The watch claims a `task.request` before it starts the agent.
 
 ## Handoff across computers
 

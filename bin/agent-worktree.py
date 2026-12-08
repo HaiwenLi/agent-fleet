@@ -35,7 +35,7 @@ from pathlib import Path
 SLUG = re.compile(r"[^a-z0-9-]+")
 
 
-# Portable-key logic lives once in fleet_common.py; install copies all three
+# Portable-key logic lives once in fleet_common.py. HANDS-ON copies four
 # files side by side. Do not reimplement _resolved/_portable here.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet_common import _portable, _resolved
@@ -322,9 +322,9 @@ def selftest() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="agent-worktree-"))
     env = {
         "GIT_AUTHOR_NAME": "selftest",
-        "GIT_AUTHOR_EMAIL": "selftest@example.invalid",
+        "GIT_AUTHOR_EMAIL": "selftest",
         "GIT_COMMITTER_NAME": "selftest",
-        "GIT_COMMITTER_EMAIL": "selftest@example.invalid",
+        "GIT_COMMITTER_EMAIL": "selftest",
     }
     try:
         init = subprocess.run(

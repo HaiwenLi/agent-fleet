@@ -9,6 +9,7 @@ MemPalace MCP can still send, read, and close a task.
     python ~/.agents/bin/agent-handoff.py inbox --agent windows-cursor
     python ~/.agents/bin/agent-handoff.py reply --agent windows-cursor --event <id> --body "..."
     python ~/.agents/bin/agent-handoff.py ack --agent windows-cursor --event <id> --status applied
+    python ~/.agents/bin/agent-handoff.py watch --agent windows-cursor --workspace <projects-root>
     python ~/.agents/bin/agent-handoff.py selftest
 
 send reads that repo's branch and HEAD. A missing origin is fine.
@@ -17,6 +18,16 @@ ack (applied, failed, blocked, superseded). A claimed ack stays listed.
 A terminal ack closes the request when ack_of is that request, and also
 when the ack shares the request's correlation_id. The live round acks the
 task.reply, not the request, and both share one correlation.
+Lists are paged with --before-event-id. The palace caps one page at 500
+rows, and a single page would let an older terminal ack fall off so a
+finished request looked open again. The request list and the ack list
+run at the same time. Once a full ack page is older than every request
+just read, later ack pages are skipped. --limit caps how many open rows
+are printed. It does not cap the scan.
+watch re-reads the acks when it is about to launch, not once at start: a
+terminal ack appended while the watch was up (the normal case for an
+inbound task.reply, which reply acks at once) would otherwise be invisible
+and the watch would start an agent for an event that is already closed.
 reply appends task.reply on that correlation, then acks the reply.
 ack appends event.ack. It does not edit the original event.
 
@@ -25,12 +36,20 @@ Exit: 0 ok, 1 the palace command failed, 2 bad args, 4 git or mempalace missing.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import importlib.util
+import io
 import json
 import os
+import queue
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TERMINAL = frozenset({"applied", "failed", "blocked", "superseded"})
@@ -130,6 +149,26 @@ def correlation_id(event: dict) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
+
+
+def finished_event(event: dict, acks: list[dict]) -> bool:
+    """A terminal ack already names this event, or closes this request's correlation.
+
+    The log row is not deleted and its status is not rewritten. The watch must
+    not start an agent for it.
+    """
+    eid = event.get("id") if isinstance(event.get("id"), str) else ""
+    if not eid:
+        return False
+    corr = correlation_id(event) if event.get("type") == "task.request" else None
+    for ack in acks:
+        if ack.get("type") != "event.ack" or ack.get("status") not in TERMINAL:
+            continue
+        if ack_of(ack) == eid:
+            return True
+        if corr and correlation_id(ack) == corr:
+            return True
+    return False
 
 
 def open_requests(events: list[dict]) -> list[dict]:
@@ -259,63 +298,328 @@ def cmd_send(args: argparse.Namespace) -> int:
     return _run_mempalace(argv, args.dry_run)
 
 
-def _list(argv_tail: list[str]) -> dict:
-    proc = _spawn_mempalace(argv_tail)
-    if proc is None:
-        raise RuntimeError("mempalace_missing")
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(detail[:500] or "mempalace_failed")
-    try:
-        return _parse_json(proc.stdout or "")
-    except ValueError as exc:
-        raise RuntimeError(str(exc)) from exc
+def list_all(fetch, base: list[str], page_size: int = 500, older_than=None) -> list[dict]:
+    """Every event matching base, newest first.
+
+    fetch(argv) returns one palace page. The palace rejects a limit above
+    500, so a full page is continued with --before-event-id (strictly older
+    in append order). A short page, an empty page, or a cursor that does
+    not move ends the walk. older_than(last_event) is checked only after a
+    full page: when it is true, the next page is older still and is not
+    fetched. Events already on the page stay.
+    """
+    if page_size < 1:
+        raise ValueError("page_size")
+    rows: list[dict] = []
+    seen: set[str] = set()
+    before: str | None = None
+    while True:
+        argv = [*base, "--limit", str(page_size), "--order", "desc"]
+        if before:
+            argv.extend(["--before-event-id", before])
+        page = fetch(argv)
+        events = list(page.get("events") or [])
+        if not events:
+            break
+        for event in events:
+            eid = event.get("id")
+            if isinstance(eid, str) and eid in seen:
+                continue
+            if isinstance(eid, str):
+                seen.add(eid)
+            rows.append(event)
+        last = events[-1]
+        last_id = last.get("id")
+        if not isinstance(last_id, str) or last_id == before or len(events) < page_size:
+            break
+        if older_than is not None and older_than(last):
+            break
+        before = last_id
+    return rows
 
 
-def cmd_inbox(args: argparse.Namespace) -> int:
-    limit = str(args.limit)
+ACK_LIST_ARGV = ["logstream", "list", "--json", "--type", "event.ack"]
+
+
+def acks_since(fetch, event: dict, page_size: int = 500) -> list[dict]:
+    """The acks that can still close `event`, read now rather than at start.
+
+    An ack is appended after the event it closes, so once a full page ends
+    older than the event's created_at no later page can name it and the walk
+    stops. A row without a stamp proves nothing, so the walk continues.
+    """
+    stamp = event.get("created_at") if isinstance(event.get("created_at"), str) else ""
+
+    def older(candidate: dict) -> bool:
+        if not stamp:
+            return False
+        other = candidate.get("created_at")
+        return isinstance(other, str) and bool(other) and other < stamp
+
+    return list_all(fetch, ACK_LIST_ARGV, page_size=page_size, older_than=older)
+
+
+def oldest_created_at(events: list[dict]) -> str | None:
+    """Earliest created_at, or None if any row has no stamp.
+
+    A missing stamp means the caller cannot prove a cutoff, so it must
+    read the rest of the log.
+    """
+    stamps: list[str] = []
+    for event in events:
+        stamp = event.get("created_at")
+        if not isinstance(stamp, str) or not stamp:
+            return None
+        stamps.append(stamp)
+    if not stamps:
+        return None
+    return min(stamps)
+
+
+def inbox_lists(fetch, agent: str) -> tuple[list[dict], list[dict]]:
+    """Request rows for agent, and the acks that can close them.
+
+    The two palace reads overlap. After the request read publishes its
+    oldest created_at, a later full ack page older than that stamp is
+    skipped. An ack is appended after its request, so an older stamp
+    cannot close one of these requests.
+    """
+    req_base = [
+        "logstream",
+        "list",
+        "--json",
+        "--type",
+        "task.request",
+        "--to-agent",
+        agent,
+    ]
+    ack_base = ACK_LIST_ARGV
+    cutoff: dict[str, str | None] = {"at": None}
+    ready = threading.Event()
+
+    def fetch_requests() -> list[dict]:
+        rows = list_all(fetch, req_base)
+        cutoff["at"] = oldest_created_at(rows)
+        ready.set()
+        return rows
+
+    def ack_is_older(event: dict) -> bool:
+        if not ready.is_set():
+            return False
+        stamp = event.get("created_at")
+        at = cutoff["at"]
+        if at is None or not isinstance(stamp, str):
+            return False
+        return stamp < at
+
+    def fetch_acks() -> list[dict]:
+        return list_all(fetch, ack_base, older_than=ack_is_older)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        req_job = pool.submit(fetch_requests)
+        ack_job = pool.submit(fetch_acks)
+        return req_job.result(), ack_job.result()
+
+
+WAKE_TYPES = frozenset({"task.request", "task.reply"})
+
+
+def project_slug(value: str) -> str:
+    """Same routing slug mempalace task create stores in project/<slug>."""
+    slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+    return slug[:40].rstrip("_")
+
+
+def stream_project(stream: object) -> str | None:
+    if not isinstance(stream, str) or not stream.startswith("project/"):
+        return None
+    slug = stream[len("project/") :]
+    return slug or None
+
+
+def match_repo(workspace: Path, stream: object) -> tuple[str, Path | None]:
+    """Return (one|none|several|bad_stream, repo)."""
+    slug = stream_project(stream)
+    if slug is None:
+        return "bad_stream", None
+    if not workspace.is_dir():
+        return "none", None
+    matches = [
+        child
+        for child in workspace.iterdir()
+        if child.is_dir() and not child.name.startswith(".") and project_slug(child.name) == slug
+    ]
+    if len(matches) == 1:
+        return "one", matches[0]
+    if not matches:
+        return "none", None
+    return "several", None
+
+
+def wake_prompt(event: dict) -> str:
+    eid = event.get("id")
+    kind = event.get("type")
+    lines = [
+        "Fleet watch delivered this logstream event.",
+        f"id: {eid}",
+        f"type: {kind}",
+        f"correlation_id: {event.get('correlation_id')}",
+        f"branch: {event.get('branch')}",
+        f"base_commit: {event.get('base_commit')}",
+    ]
+    if kind == "task.request":
+        lines.append("The watch already claimed this request. Do not claim it again.")
+        lines.append(
+            "When the work is done, run: "
+            f"python ~/.agents/bin/agent-handoff.py reply --agent <you> --event {eid} --body \"...\""
+        )
+    else:
+        lines.append(
+            "This reply is already addressed to you. Close it with: "
+            f"python ~/.agents/bin/agent-handoff.py ack --agent <you> --event {eid} --status applied"
+        )
+    lines.append("Do not start another watch.")
+    lines.append("")
+    lines.append(str(event.get("body") or ""))
+    return "\n".join(lines) + "\n"
+
+
+def launcher_argv(agent: str, repo: Path, prompt_file: Path, prompt_text: str) -> list[str] | None:
+    """Argv before resolving .ps1 wrappers. None means this identity is not launched."""
+    if agent.endswith("-cursor"):
+        return [
+            "cursor-agent",
+            "--cwd",
+            str(repo),
+            "--always-approve",
+            "--prompt-file",
+            str(prompt_file),
+        ]
+    if agent.endswith("-opencode"):
+        return ["opencode", "run", "--auto", prompt_text]
+    return None
+
+
+def plan_wake(event: dict, workspace: Path, skipped: set[str]) -> dict:
+    eid = event.get("id") if isinstance(event.get("id"), str) else ""
+    if not eid or eid in skipped or event.get("type") not in WAKE_TYPES:
+        return {"action": "ignore", "event": eid}
+    reason, repo = match_repo(workspace, event.get("stream"))
+    if reason != "one" or repo is None:
+        return {"action": "skip", "event": eid, "reason": reason}
+    return {"action": "launch", "event": eid, "repo": str(repo), "type": event.get("type")}
+
+
+def _command(name: str) -> list[str]:
+    found = shutil.which(name)
+    if found and found.lower().endswith(".ps1"):
+        return ["powershell", "-NoProfile", "-File", found]
+    if found:
+        return [found]
+    return [name]
+
+
+def safe_name(value: str) -> str:
+    """One file name under a directory we own: no separators, no traversal.
+
+    Used for every name this script builds from log data or an identity, so
+    an event id cannot write outside the log dir.
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
+    return cleaned or "event"
+
+
+def _utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _watch_line(log_dir: Path, record: dict) -> None:
+    record["ts"] = _utc_stamp()
+    line = json.dumps(record)
+    print(line, flush=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    with (log_dir / "watch.log").open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
+def _load_skips(path: Path) -> set[str]:
+    if not path.exists():
+        return set()
     try:
-        requests = _list(
-            [
-                "logstream",
-                "list",
-                "--json",
-                "--type",
-                "task.request",
-                "--to-agent",
-                args.agent,
-                "--limit",
-                limit,
-                "--order",
-                "desc",
-            ]
-        )
-        acks = _list(
-            [
-                "logstream",
-                "list",
-                "--json",
-                "--type",
-                "event.ack",
-                "--limit",
-                "500",
-                "--order",
-                "desc",
-            ]
-        )
-    except RuntimeError as exc:
-        reason = str(exc)
-        if reason == "mempalace_missing":
-            return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
-        return _emit({"ok": False, "reason": "mempalace_failed", "detail": reason}, 1)
-    events = list(requests.get("events") or []) + list(acks.get("events") or [])
-    slim = []
-    for event in open_requests(events):
-        slim.append({key: event.get(key) for key in KEEP})
-    return _emit({"ok": True, "agent": args.agent, "open": slim, "count": len(slim)}, 0)
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if isinstance(data, list):
+        return {item for item in data if isinstance(item, str)}
+    return set()
+
+
+def _save_skips(path: Path, skipped: set[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(skipped)), encoding="utf-8")
+
+
+INTERRUPT_RC = 130
+
+
+def _save_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def load_pending(path: Path) -> list[dict] | None:
+    """Return owed events. None means the file is unreadable and must not be overwritten."""
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(data, list) and all(isinstance(item, dict) for item in data):
+        return data
+    return None
+
+
+def remember_event(path: Path, pending: list[dict], event: dict) -> list[dict]:
+    """Append event and flush before the caller handles it. A later crash still owes it."""
+    eid = event.get("id")
+    if not isinstance(eid, str) or not eid:
+        return pending
+    if any(item.get("id") == eid for item in pending):
+        return pending
+    stored = [*pending, event]
+    _save_json(path, stored)
+    return stored
+
+
+def forget_event(path: Path, pending: list[dict], eid: str) -> list[dict]:
+    stored = [item for item in pending if item.get("id") != eid]
+    _save_json(path, stored)
+    return stored
+
+
+def run_serial(events: list[dict], step) -> str:
+    """step(event) -> (outcome, finish). finish() runs before the next event.
+
+    "hold" stops the run. The caller leaves that event stored for the next start.
+    """
+    for event in events:
+        outcome, finish = step(event)
+        if outcome == "hold":
+            return "hold"
+        if finish is not None:
+            finish()
+    return "done"
 
 
 def _call_mempalace(argv: list[str]) -> dict:
+    """Run one palace command and return its JSON object.
+
+    The only place that spawns the CLI and parses its stdout. Every caller
+    maps RuntimeError the same way, so a second copy of this body is drift.
+    """
     proc = _spawn_mempalace(argv)
     if proc is None:
         raise RuntimeError("mempalace_missing")
@@ -328,20 +632,26 @@ def _call_mempalace(argv: list[str]) -> dict:
         raise RuntimeError(str(exc)) from exc
 
 
+def cmd_inbox(args: argparse.Namespace) -> int:
+    try:
+        request_rows, ack_rows = inbox_lists(_call_mempalace, args.agent)
+    except RuntimeError as exc:
+        reason = str(exc)
+        if reason == "mempalace_missing":
+            return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
+        return _emit({"ok": False, "reason": "mempalace_failed", "detail": reason}, 1)
+    open_rows = open_requests(request_rows + ack_rows)
+    if args.limit > 0:
+        open_rows = open_rows[: args.limit]
+    slim = [{key: event.get(key) for key in KEEP} for event in open_rows]
+    return _emit({"ok": True, "agent": args.agent, "open": slim, "count": len(slim)}, 0)
+
+
 def cmd_reply(args: argparse.Namespace) -> int:
     try:
-        listed = _list(
-            [
-                "logstream",
-                "list",
-                "--json",
-                "--type",
-                "task.request",
-                "--limit",
-                "500",
-                "--order",
-                "desc",
-            ]
+        listed = list_all(
+            _call_mempalace,
+            ["logstream", "list", "--json", "--type", "task.request"],
         )
     except RuntimeError as exc:
         reason = str(exc)
@@ -349,7 +659,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
             return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
         return _emit({"ok": False, "reason": "mempalace_failed", "detail": reason}, 1)
     request = next(
-        (event for event in (listed.get("events") or []) if event.get("id") == args.event),
+        (event for event in listed if event.get("id") == args.event),
         None,
     )
     if request is None:
@@ -383,6 +693,11 @@ def cmd_reply(args: argparse.Namespace) -> int:
     try:
         ack = _call_mempalace(ack_argv)
     except RuntimeError as exc:
+        if str(exc) == "mempalace_missing":
+            return _emit(
+                {"ok": False, "reason": "mempalace_missing", "stage": "ack", "reply": reply},
+                4,
+            )
         return _emit(
             {"ok": False, "reason": "ack_failed", "reply": reply, "detail": str(exc)},
             1,
@@ -404,6 +719,249 @@ def cmd_ack(args: argparse.Namespace) -> int:
     if args.body:
         argv.extend(["--body", args.body])
     return _run_mempalace(argv, args.dry_run)
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Block on the logstream and start one agent for each new request or reply."""
+    exe = _mempalace()
+    if not exe and not args.dry_run:
+        return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
+    workspace = Path(args.workspace).expanduser().resolve()
+    if not workspace.is_dir():
+        return _emit({"ok": False, "reason": "workspace_missing"}, 2)
+    log_dir = Path(args.log_dir).expanduser()
+    skip_path = Path(args.skip_file).expanduser()
+    skipped = _load_skips(skip_path)
+    _watch_line(
+        log_dir,
+        {"watch": args.agent, "action": "up", "workspace": str(workspace), "dry_run": bool(args.dry_run)},
+    )
+    if args.dry_run:
+        return _emit({"ok": True, "dry_run": True, "watch": args.agent}, 0)
+
+    pending_path = skip_path.with_name(skip_path.stem + ".pending.json")
+    loaded = load_pending(pending_path)
+    if loaded is None:
+        return _emit({"ok": False, "reason": "pending_unreadable"}, 1)
+    pending = loaded
+    lock = threading.Lock()
+    child: subprocess.Popen[str] | None = None
+    listener: subprocess.Popen[str] | None = None
+
+    def remember(event: dict) -> None:
+        nonlocal pending
+        with lock:
+            pending = remember_event(pending_path, pending, event)
+
+    def forget(eid: str) -> None:
+        nonlocal pending
+        with lock:
+            pending = forget_event(pending_path, pending, eid)
+
+    def step(event: dict):
+        nonlocal child
+        plan = plan_wake(event, workspace, skipped)
+        eid = plan.get("event") or ""
+
+        def drop() -> None:
+            if eid:
+                forget(eid)
+
+        if plan["action"] == "ignore":
+            return "done", drop if eid else None
+        if plan["action"] == "skip":
+            if eid:
+                skipped.add(eid)
+                _save_skips(skip_path, skipped)
+            _watch_line(log_dir, {"watch": args.agent, **plan})
+            return "done", drop if eid else None
+        if not (args.agent.endswith("-cursor") or args.agent.endswith("-opencode")):
+            if eid:
+                skipped.add(eid)
+                _save_skips(skip_path, skipped)
+            _watch_line(log_dir, {"watch": args.agent, "action": "unknown_agent", "event": eid})
+            return "done", drop if eid else None
+        # Read the acks now, not at watch start: a terminal ack appended while
+        # this watch was up must stop the launch. Without this read an inbound
+        # task.reply, which `reply` acks the moment it writes it, would start
+        # an agent for an event that is already closed.
+        try:
+            fresh_acks = acks_since(_call_mempalace, event)
+        except RuntimeError as exc:
+            _watch_line(
+                log_dir,
+                {"watch": args.agent, "action": "ack_read_failed", "event": eid, "detail": str(exc)[:300]},
+            )
+            return "hold", None
+        if finished_event(event, fresh_acks):
+            _watch_line(log_dir, {"watch": args.agent, "action": "finished", "event": eid})
+            return "done", drop if eid else None
+        prompt = wake_prompt(event)
+        stem = safe_name(eid)
+        prompt_path = log_dir / f"{stem}.prompt.txt"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(prompt, encoding="utf-8")
+        argv = launcher_argv(args.agent, Path(plan["repo"]), prompt_path, prompt)
+        assert argv is not None
+        if event.get("type") == "task.request":
+            try:
+                _call_mempalace(
+                    ["logstream", "ack", "--json", "--from-agent", args.agent, "--status", "claimed", eid]
+                )
+            except RuntimeError as exc:
+                _watch_line(
+                    log_dir,
+                    {"watch": args.agent, "action": "claim_failed", "event": eid, "detail": str(exc)[:300]},
+                )
+                return "hold", None
+        child_log = log_dir / f"{stem}.child.log"
+        child_handle = child_log.open("w", encoding="utf-8")
+        try:
+            started = subprocess.Popen(
+                _spawn_from(argv),
+                cwd=plan["repo"],
+                stdout=child_handle,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            child_handle.close()
+            if event.get("type") == "task.request":
+                try:
+                    _call_mempalace(
+                        [
+                            "logstream",
+                            "ack",
+                            "--json",
+                            "--from-agent",
+                            args.agent,
+                            "--status",
+                            "blocked",
+                            "--body",
+                            str(exc)[:300],
+                            eid,
+                        ]
+                    )
+                except RuntimeError as ack_exc:
+                    _watch_line(
+                        log_dir,
+                        {
+                            "watch": args.agent,
+                            "action": "blocked_failed",
+                            "event": eid,
+                            "detail": str(ack_exc)[:300],
+                        },
+                    )
+                    return "hold", None
+            _watch_line(
+                log_dir,
+                {"watch": args.agent, "action": "launch_failed", "event": eid, "detail": str(exc)[:300]},
+            )
+            return "done", drop
+
+        def finish(proc: subprocess.Popen[str] = started, handle=child_handle, event_id: str = eid) -> None:
+            nonlocal child
+            child = proc
+            code = proc.wait()
+            handle.close()
+            child = None
+            _watch_line(log_dir, {"watch": args.agent, "action": "child_exit", "event": event_id, "rc": code})
+            forget(event_id)
+
+        _watch_line(
+            log_dir,
+            {
+                "watch": args.agent,
+                "action": "launch",
+                "event": eid,
+                "type": plan.get("type"),
+                "pid": started.pid,
+                "repo": plan["repo"],
+                "child_log": str(child_log),
+            },
+        )
+        child = started
+        return "done", finish
+
+    # The pending replay runs inside the same guard as the listener loop: an
+    # interrupt while a backlog is draining must still stop the child it
+    # started and exit 130, or the next start replays that event into a
+    # second child while the first is alive.
+    try:
+        held = run_serial(list(pending), step)
+        if held == "hold":
+            return _emit({"ok": False, "reason": "held"}, 1)
+
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        listener = subprocess.Popen(
+            [exe, "logstream", "watch", "--agent", args.agent, "--follow", "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+        events: queue.Queue[dict | None] = queue.Queue()
+
+        def _read_stdout() -> None:
+            assert listener is not None and listener.stdout is not None
+            for line in listener.stdout:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    _watch_line(log_dir, {"watch": args.agent, "action": "bad_json"})
+                    continue
+                for event in payload.get("events") or []:
+                    if isinstance(event, dict) and event.get("type") in WAKE_TYPES:
+                        remember(event)
+                        events.put(event)
+            events.put(None)
+
+        def _read_stderr() -> None:
+            assert listener is not None and listener.stderr is not None
+            for line in listener.stderr:
+                text = line.strip()
+                if text:
+                    _watch_line(log_dir, {"watch": args.agent, "action": "stderr", "line": text[:500]})
+
+        threading.Thread(target=_read_stdout, daemon=True).start()
+        threading.Thread(target=_read_stderr, daemon=True).start()
+        while True:
+            event = events.get()
+            if event is None:
+                _watch_line(log_dir, {"watch": args.agent, "action": "watch_exit", "rc": listener.poll()})
+                return _emit({"ok": False, "reason": "watch_exit"}, 1)
+            if run_serial([event], step) == "hold":
+                return _emit({"ok": False, "reason": "held", "event": event.get("id")}, 1)
+    except KeyboardInterrupt:
+        _watch_line(log_dir, {"watch": args.agent, "action": "stopped"})
+        return INTERRUPT_RC
+    finally:
+        if child is not None and child.poll() is None:
+            child.terminate()
+        if listener is not None and listener.poll() is None:
+            listener.terminate()
+
+
+def _spawn_from(argv: list[str]) -> list[str]:
+    head, *rest = argv
+    return [*_command(head), *rest]
+
+
+def _load_self():
+    """Import this file as a module so the selftest can drive cmd_* in process."""
+    spec = importlib.util.spec_from_file_location("agent_handoff_selftest", Path(__file__).resolve())
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load self")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def selftest() -> int:
@@ -440,6 +998,141 @@ def selftest() -> int:
     sample[1]["correlation_id"] = "task_b"
     if [event["id"] for event in open_requests(sample)] != ["evt_b"]:
         return _emit({"ok": False, "selftest": "open_requests"}, 1)
+
+    def _pages(argv: list[str]) -> dict:
+        before = None
+        if "--before-event-id" in argv:
+            before = argv[argv.index("--before-event-id") + 1]
+        pages = {
+            None: [{"id": "e3"}, {"id": "e2"}],
+            "e2": [{"id": "e1"}],
+        }
+        return {"events": pages.get(before, [])}
+
+    paged = [event["id"] for event in list_all(_pages, ["logstream", "list"], page_size=2)]
+    if paged != ["e3", "e2", "e1"]:
+        return _emit({"ok": False, "selftest": "list_all", "ids": paged}, 1)
+    one_page = [event["id"] for event in _pages(["logstream", "list", "--limit", "2", "--order", "desc"])["events"]]
+    if one_page != ["e3", "e2"]:
+        return _emit({"ok": False, "selftest": "list_all_one_page", "ids": one_page}, 1)
+
+    calls: list[str] = []
+
+    def _full_then_older(argv: list[str]) -> dict:
+        calls.append("page" if "--before-event-id" not in argv else "older")
+        if "--before-event-id" in argv:
+            return {"events": [{"id": "too-old", "created_at": "2020-01-01T00:00:00Z"}]}
+        return {
+            "events": [
+                {"id": "n1", "created_at": "2020-01-02T00:00:00Z"},
+                {"id": "n0", "created_at": "2020-01-01T00:00:00Z"},
+            ]
+        }
+
+    stopped = list_all(_full_then_older, ["logstream", "list"], page_size=2, older_than=lambda event: True)
+    if [event["id"] for event in stopped] != ["n1", "n0"] or calls != ["page"]:
+        return _emit({"ok": False, "selftest": "list_all_stop", "calls": calls}, 1)
+
+    gate = threading.Event()
+
+    def _overlap(argv: list[str]) -> dict:
+        kind = "ack" if "event.ack" in argv else "request"
+        if kind == "request":
+            if not gate.wait(1):
+                raise RuntimeError("acks did not start while requests were in flight")
+            return {"events": [{"id": "req", "type": "task.request", "created_at": "2026-12-01T00:00:00Z"}]}
+        gate.set()
+        return {"events": []}
+
+    try:
+        overlapped = inbox_lists(_overlap, "windows-cursor")
+    except RuntimeError as exc:
+        return _emit({"ok": False, "selftest": "inbox_parallel", "detail": str(exc)}, 1)
+    if overlapped[0][0]["id"] != "req" or overlapped[1] != []:
+        return _emit({"ok": False, "selftest": "inbox_parallel", "rows": len(overlapped[0])}, 1)
+
+    if project_slug("ai-app-designer") != "ai_app_designer":
+        return _emit({"ok": False, "selftest": "project_slug"}, 1)
+    with tempfile.TemporaryDirectory() as slug_root:
+        root = Path(slug_root)
+        (root / "ai-app-designer").mkdir()
+        (root / "other").mkdir()
+        reason, repo = match_repo(root, "project/ai_app_designer")
+        if reason != "one" or repo is None or repo.name != "ai-app-designer":
+            return _emit({"ok": False, "selftest": "match_one", "reason": reason}, 1)
+        (root / "AI app designer").mkdir()
+        reason, _repo = match_repo(root, "project/ai_app_designer")
+        if reason != "several":
+            return _emit({"ok": False, "selftest": "match_several", "reason": reason}, 1)
+        reason, _repo = match_repo(root, "project/missing")
+        if reason != "none":
+            return _emit({"ok": False, "selftest": "match_none", "reason": reason}, 1)
+        note = {"id": "n1", "type": "note", "stream": "project/ai_app_designer"}
+        ack = {"id": "a1", "type": "event.ack", "stream": "project/ai_app_designer"}
+        if plan_wake(note, root, set())["action"] != "ignore" or plan_wake(ack, root, set())["action"] != "ignore":
+            return _emit({"ok": False, "selftest": "wake_filter"}, 1)
+        old_reply = {"id": "reply_old", "type": "task.reply", "correlation_id": "review_old"}
+        old_request = {"id": "req_old", "type": "task.request", "correlation_id": "review_old"}
+        done_ack = {
+            "id": "ack_old",
+            "type": "event.ack",
+            "status": "applied",
+            "correlation_id": "review_old",
+            "metadata": {"ack_of": "reply_old"},
+        }
+        claimed_only = {
+            "id": "ack_claim",
+            "type": "event.ack",
+            "status": "claimed",
+            "correlation_id": "review_old",
+            "metadata": {"ack_of": "req_old"},
+        }
+        if not finished_event(old_reply, [done_ack]) or not finished_event(old_request, [done_ack]):
+            return _emit({"ok": False, "selftest": "finished_event"}, 1)
+        if finished_event(old_request, [claimed_only]):
+            return _emit({"ok": False, "selftest": "claimed_not_finished"}, 1)
+        request = {"id": "r1", "type": "task.request", "stream": "project/missing"}
+        if plan_wake(request, root, set())["reason"] != "none":
+            return _emit({"ok": False, "selftest": "wake_skip"}, 1)
+    cursor_argv = launcher_argv("windows-cursor", Path("repo"), Path("prompt.txt"), "hello")
+    opencode_argv = launcher_argv("windows-opencode", Path("repo"), Path("prompt.txt"), "hello")
+    if (
+        cursor_argv is None
+        or "--always-approve" not in cursor_argv
+        or "--prompt-file" not in cursor_argv
+        or opencode_argv is None
+        or opencode_argv[:3] != ["opencode", "run", "--auto"]
+    ):
+        return _emit({"ok": False, "selftest": "launcher"}, 1)
+    prompt = wake_prompt({"id": "evt_live", "type": "task.request", "body": "pong"})
+    if "already claimed" not in prompt or "reply --agent <you> --event evt_live" not in prompt:
+        return _emit({"ok": False, "selftest": "wake_prompt"}, 1)
+    with tempfile.TemporaryDirectory() as pending_root:
+        pending_file = Path(pending_root) / "agent.pending.json"
+        stored = remember_event(pending_file, [], {"id": "evt_hold", "type": "task.request"})
+        if run_serial(stored, lambda event: ("hold", None)) != "hold":
+            return _emit({"ok": False, "selftest": "hold"}, 1)
+        if load_pending(pending_file)[0]["id"] != "evt_hold":
+            return _emit({"ok": False, "selftest": "pending_kept"}, 1)
+        (Path(pending_root) / "bad.pending.json").write_text("{", encoding="utf-8")
+        if load_pending(Path(pending_root) / "bad.pending.json") is not None:
+            return _emit({"ok": False, "selftest": "pending_unreadable"}, 1)
+        sequence: list[str] = []
+
+        def serial_step(event: dict):
+            sequence.append("start-" + event["id"])
+
+            def finish(eid: str = event["id"]) -> None:
+                sequence.append("end-" + eid)
+
+            return "done", finish
+
+        if run_serial([{"id": "a"}, {"id": "b"}], serial_step) != "done":
+            return _emit({"ok": False, "selftest": "serial"}, 1)
+        if sequence != ["start-a", "end-a", "start-b", "end-b"]:
+            return _emit({"ok": False, "selftest": "serial_order", "sequence": sequence}, 1)
+    if INTERRUPT_RC != 130:
+        return _emit({"ok": False, "selftest": "interrupt_rc"}, 1)
     try:
         reply_argv = reply_append_argv(
             {
@@ -540,6 +1233,291 @@ def selftest() -> int:
         if "create" not in argv or sha not in argv or "demo" not in argv:
             return _emit({"ok": False, "selftest": "argv", "argv": argv}, 1)
 
+    module = _load_self()
+    # One wrapper runs the palace CLI. A second copy is the drift this repo
+    # already paid for twice with _portable.
+    if hasattr(module, "_list"):
+        return _emit({"ok": False, "selftest": "one_cli_wrapper"}, 1)
+    if safe_name("../evil/id") != "evil_id" or safe_name("..") != "event":
+        return _emit({"ok": False, "selftest": "safe_name"}, 1)
+
+    live = {"id": "evt_live", "type": "task.reply", "created_at": "2026-12-08T00:00:00Z"}
+    ack_calls: list[list[str]] = []
+
+    def _ack_pages(argv: list[str]) -> dict:
+        ack_calls.append(argv)
+        if "--before-event-id" not in argv:
+            return {
+                "events": [
+                    {
+                        "id": "a_close",
+                        "type": "event.ack",
+                        "status": "applied",
+                        "created_at": "2026-12-08T00:00:03Z",
+                        "metadata": {"ack_of": "evt_live"},
+                    },
+                    {
+                        "id": "a_older",
+                        "type": "event.ack",
+                        "status": "applied",
+                        "created_at": "2026-12-07T00:00:00Z",
+                        "metadata": {"ack_of": "other"},
+                    },
+                ]
+            }
+        return {
+            "events": [
+                {
+                    "id": "a_way_old",
+                    "type": "event.ack",
+                    "status": "applied",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "metadata": {"ack_of": "other"},
+                }
+            ]
+        }
+
+    fresh = acks_since(_ack_pages, live, page_size=2)
+    if len(ack_calls) != 1:
+        return _emit({"ok": False, "selftest": "acks_since_cutoff", "calls": len(ack_calls)}, 1)
+    if not finished_event(live, fresh):
+        return _emit({"ok": False, "selftest": "acks_since_closes"}, 1)
+
+    class _FakePopen:
+        """Stands in for both the palace listener and a woken child.
+
+        stream_lines is what the listener prints. A child is recognised by a
+        file handle on stdout, and its name is the child log stem, so the
+        timeline shows which event started which child and when it was waited.
+        """
+
+        stream_lines: list[str] = []
+        timeline: list[tuple[str, str]] = []
+        pid = 4242
+
+        def __init__(self, argv: list[str], **kwargs: object) -> None:
+            stdout = kwargs.get("stdout")
+            if stdout is subprocess.PIPE:
+                self.stdout = iter(list(type(self).stream_lines))
+                self.stderr = iter(())
+                self._name = "listener"
+            else:
+                self.stdout = None
+                self.stderr = None
+                self._name = Path(getattr(stdout, "name", "child")).stem
+                type(self).timeline.append(("start", self._name))
+
+        def poll(self) -> int:
+            return 0
+
+        def wait(self) -> int:
+            type(self).timeline.append(("wait", self._name))
+            return 0
+
+        def terminate(self) -> None:
+            return None
+
+    def _reset_fake(stream_lines: list[str] | None = None) -> None:
+        _FakePopen.stream_lines = list(stream_lines or [])
+        _FakePopen.timeline = []
+
+    # An event already closed by an ack appended after the watch started must
+    # not be claimed and must not start a child.
+    with tempfile.TemporaryDirectory() as watch_root:
+        root = Path(watch_root)
+        (root / "workspace" / "demo").mkdir(parents=True)
+        skip_path = root / "watch" / "agent.skip.json"
+        skip_path.parent.mkdir(parents=True, exist_ok=True)
+        closed_event = {
+            "id": "evt_done",
+            "type": "task.request",
+            "stream": "project/demo",
+            "correlation_id": "corr_1",
+            "created_at": "2026-12-08T00:00:00Z",
+        }
+        skip_path.with_name(skip_path.stem + ".pending.json").write_text(
+            json.dumps([closed_event]), encoding="utf-8"
+        )
+        closing_ack = {
+            "id": "a_close",
+            "type": "event.ack",
+            "status": "applied",
+            "created_at": "2026-12-08T00:00:03Z",
+            "metadata": {"ack_of": "evt_done"},
+        }
+        claims: list[list[str]] = []
+
+        def _fake_cli(argv: list[str]) -> dict:
+            if "list" in argv:
+                return {"events": [closing_ack]}
+            claims.append(argv)
+            return {"id": "ack_1"}
+
+        watch_args = argparse.Namespace(
+            agent="windows-cursor",
+            workspace=str(root / "workspace"),
+            log_dir=str(root / "logs"),
+            skip_file=str(skip_path),
+            dry_run=False,
+        )
+        real_popen = subprocess.Popen
+        module._mempalace = lambda: "mempalace"
+        module._call_mempalace = _fake_cli
+        _reset_fake()
+        subprocess.Popen = _FakePopen
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                module.cmd_watch(watch_args)
+        finally:
+            subprocess.Popen = real_popen
+        log_text = (root / "logs" / "watch.log").read_text(encoding="utf-8")
+        if claims:
+            return _emit({"ok": False, "selftest": "closed_event_claimed", "claims": len(claims)}, 1)
+        if '"action": "finished"' not in log_text or '"action": "launch"' in log_text:
+            return _emit({"ok": False, "selftest": "closed_event_launched", "log": log_text[-400:]}, 1)
+
+    # An event id is log data, so it must not write outside the log dir.
+    with tempfile.TemporaryDirectory() as traversal_root:
+        root = Path(traversal_root)
+        (root / "workspace" / "demo").mkdir(parents=True)
+        skip_path = root / "watch" / "agent.skip.json"
+        skip_path.parent.mkdir(parents=True, exist_ok=True)
+        evil_event = {
+            "id": "../evil",
+            "type": "task.reply",
+            "stream": "project/demo",
+            "correlation_id": "corr_evil",
+            "created_at": "2026-12-08T00:00:00Z",
+        }
+        skip_path.with_name(skip_path.stem + ".pending.json").write_text(
+            json.dumps([evil_event]), encoding="utf-8"
+        )
+        traversal_args = argparse.Namespace(
+            agent="windows-cursor",
+            workspace=str(root / "workspace"),
+            log_dir=str(root / "logs"),
+            skip_file=str(skip_path),
+            dry_run=False,
+        )
+        module._mempalace = lambda: "mempalace"
+        module._call_mempalace = lambda argv: {"events": []}
+        _reset_fake()
+        real_popen = subprocess.Popen
+        subprocess.Popen = _FakePopen
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                module.cmd_watch(traversal_args)
+        finally:
+            subprocess.Popen = real_popen
+        if (root / "evil.prompt.txt").exists() or (root / "evil.child.log").exists():
+            return _emit({"ok": False, "selftest": "event_id_escapes_log_dir"}, 1)
+        if not (root / "logs" / "evil.prompt.txt").exists():
+            return _emit({"ok": False, "selftest": "sanitized_prompt_missing"}, 1)
+
+    # The listener side: only task.request and task.reply wake, and the second
+    # event waits for the first child instead of starting a second one.
+    with tempfile.TemporaryDirectory() as stream_root:
+        root = Path(stream_root)
+        (root / "workspace" / "demo").mkdir(parents=True)
+        stream_args = argparse.Namespace(
+            agent="windows-cursor",
+            workspace=str(root / "workspace"),
+            log_dir=str(root / "logs"),
+            skip_file=str(root / "watch" / "agent.skip.json"),
+            dry_run=False,
+        )
+        wake_events = [
+            {"id": "note_1", "type": "note", "stream": "project/demo"},
+            {"id": "ack_1", "type": "event.ack", "stream": "project/demo"},
+            {
+                "id": "evt_a",
+                "type": "task.request",
+                "stream": "project/demo",
+                "correlation_id": "corr_a",
+                "created_at": "2026-12-08T00:00:01Z",
+            },
+            {
+                "id": "evt_b",
+                "type": "task.request",
+                "stream": "project/demo",
+                "correlation_id": "corr_b",
+                "created_at": "2026-12-08T00:00:02Z",
+            },
+        ]
+        module._mempalace = lambda: "mempalace"
+        module._call_mempalace = lambda argv: {"events": []}
+        _reset_fake([json.dumps({"events": wake_events}) + "\n"])
+        real_popen = subprocess.Popen
+        subprocess.Popen = _FakePopen
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                module.cmd_watch(stream_args)
+        finally:
+            subprocess.Popen = real_popen
+        if _FakePopen.timeline != [
+            ("start", "evt_a.child"),
+            ("wait", "evt_a.child"),
+            ("start", "evt_b.child"),
+            ("wait", "evt_b.child"),
+        ]:
+            return _emit(
+                {"ok": False, "selftest": "one_child_at_a_time", "timeline": _FakePopen.timeline}, 1
+            )
+
+    # An interrupt while the pending backlog drains still exits 130.
+    with tempfile.TemporaryDirectory() as interrupt_root:
+        root = Path(interrupt_root)
+        (root / "workspace").mkdir(parents=True)
+        interrupt_args = argparse.Namespace(
+            agent="windows-cursor",
+            workspace=str(root / "workspace"),
+            log_dir=str(root / "logs"),
+            skip_file=str(root / "watch" / "agent.skip.json"),
+            dry_run=False,
+        )
+
+        def _interrupt(events: list[dict], step) -> str:
+            raise KeyboardInterrupt
+
+        module._mempalace = lambda: "mempalace"
+        module._call_mempalace = lambda argv: {"events": []}
+        module.run_serial = _interrupt
+        with contextlib.redirect_stdout(io.StringIO()):
+            interrupted = module.cmd_watch(interrupt_args)
+        if interrupted != INTERRUPT_RC:
+            return _emit({"ok": False, "selftest": "replay_interrupt", "rc": interrupted}, 1)
+
+    # A palace that vanished before the ack is exit 4, not 1.
+    request_row = {
+        "id": "req_1",
+        "type": "task.request",
+        "stream": "project/demo",
+        "room": "delegation",
+        "from_agent": "windows-opencode",
+        "correlation_id": "corr_1",
+        "created_at": "2026-12-08T00:00:00Z",
+    }
+
+    def _fake_reply_cli(argv: list[str]) -> dict:
+        if "list" in argv:
+            return {"events": [request_row]}
+        if "append" in argv:
+            return {"id": "reply_1"}
+        raise RuntimeError("mempalace_missing")
+
+    module._call_mempalace = _fake_reply_cli
+    reply_args = argparse.Namespace(
+        agent="windows-cursor",
+        event="req_1",
+        body="done",
+        status="ready",
+        dry_run=False,
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        missing_rc = module.cmd_reply(reply_args)
+    if missing_rc != 4:
+        return _emit({"ok": False, "selftest": "reply_ack_missing_rc", "rc": missing_rc}, 1)
+
     return _emit({"ok": True, "selftest": "passed"}, 0)
 
 
@@ -574,8 +1552,18 @@ def main(argv: list[str] | None = None) -> int:
     ack.add_argument("--body", default="")
     ack.add_argument("--dry-run", action="store_true")
 
+    watch = sub.add_parser("watch")
+    watch.add_argument("--agent", required=True)
+    watch.add_argument("--workspace", required=True)
+    watch.add_argument("--log-dir", default=str(Path.home() / ".mempalace" / "watch" / "logs"))
+    watch.add_argument("--skip-file", default="")
+    watch.add_argument("--dry-run", action="store_true")
+
     sub.add_parser("selftest")
     args = parser.parse_args(argv)
+    if args.cmd == "watch" and not args.skip_file:
+        safe = safe_name(args.agent)
+        args.skip_file = str(Path.home() / ".mempalace" / "watch" / f"{safe}.skip.json")
     if args.cmd == "selftest":
         return selftest()
     if args.cmd == "send":
@@ -584,6 +1572,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_inbox(args)
     if args.cmd == "reply":
         return cmd_reply(args)
+    if args.cmd == "watch":
+        return cmd_watch(args)
     return cmd_ack(args)
 
 

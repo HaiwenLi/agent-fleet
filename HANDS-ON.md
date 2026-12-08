@@ -78,7 +78,7 @@ Host label is `windows` or `mac` (or `linux`), never a hostname.
 | Kimi | `windows-kimi` | `mac-kimi` |
 | Pi | `windows-pi` | `mac-pi` |
 
-OpenCode owns project work. Cursor is standby until the owner pastes a 委托包 or a logstream `task.request` names Cursor. Not Claude Code. Do not install it. Do not follow `~/.claude` as a live skill root.
+OpenCode owns project work. While that identity's watch is running, a logstream `task.request` or `task.reply` starts the agent. A pasted 委托包 remains the fallback when the watch is down. Not Claude Code. Do not install it. Do not follow `~/.claude` as a live skill root.
 
 Done when you can say the identity you will pass to `--agent` and it matches the table.
 
@@ -98,7 +98,13 @@ Done when you can say the identity you will pass to `--agent` and it matches the
 
    Done when `"ok": true`. Work only under `workspace/<repo>/.worktrees/<topic>` on branch `wt/<topic>`.
 
-5. Then work.
+5. Then work. To receive mail without a paste, one watch per identity stays running, started from a login session:
+
+   `python ~/.agents/bin/agent-handoff.py watch --agent windows-cursor --workspace <projects-root>`
+
+   `python ~/.agents/bin/agent-handoff.py watch --agent windows-opencode --workspace <projects-root>`
+
+   `<projects-root>` is the directory that contains the project repos. Done when the log prints `"action": "up"`. Stop the process to stop receiving.
 6. If something broke or a workaround worked: append [LESSONS.md](LESSONS.md) (newest at top). If it is still open: a row in [PROBLEMS.md](PROBLEMS.md).
 7. `git add` those files, commit, `git push` the same day. Paths in those files are `~/...` or `workspace/<repo>/...`. No drive letters, no account folders, no hostnames, no `*.sqlite`.
 
@@ -155,7 +161,7 @@ Until that paste (or a logstream `task.request` to Cursor), Cursor does not clai
 | Stays on the machine | Travels in this repo |
 | --- | --- |
 | Palace drawers, KG, diary, logstream | PROTOCOL, RULES, ORCHESTRATION, DECISIONS |
-| `~/.agents/leases.sqlite` | `bin/agent-lease.py`, `bin/agent-worktree.py` |
+| `~/.agents/leases.sqlite` | `bin/agent-lease.py`, `bin/agent-worktree.py`, `bin/fleet_common.py`, `bin/agent-handoff.py` |
 | Worktree directories | How to create them |
 | `agent-dispatch` spend state | Pointer that spend rails exist |
 

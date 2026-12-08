@@ -15,6 +15,20 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-08 — horizontal audit of the watch: a snapshot taken at start is not a join
+- host: windows
+- agent: windows-opencode
+- what happened: A horizontal pass over the uncommitted `watch` change found four defects the per-command tests could not see. (1) `cmd_watch` read the acks once at start, so a terminal ack appended while the watch was up never stopped a launch — and `reply` acks an inbound `task.reply` the moment it writes it, so every inbound reply would have started an agent for an already closed event. (2) The pending replay ran outside the interrupt guard: Ctrl-C while a backlog drained neither exited 130 nor stopped the child it had started. (3) `reply`'s ack failure returned 1 for a missing palace where every sibling site returns 4. (4) `_list` and `_call_mempalace` were two copies of one function.
+- what we learned: A closure check against a snapshot is not a join. Anything that answers "is this event already closed?" must be read at the moment of the decision, bounded by the event's own `created_at` (`acks_since`). And every path that can raise while a child is alive belongs inside one interrupt guard, not only the loop that follows the replay.
+- what to do next time: When a rule says "an event that is already closed is not launched", pin it end to end — drive `cmd_watch` with a pending event plus a fake CLI that returns the closing ack, and assert neither a claim nor a launch. Revert the fix once and confirm the selftest goes red.
+
+## 2026-12-07 — watch receives in one second; a printed event was not yet owed
+- host: windows
+- agent: windows-cursor
+- what happened: A real `task.request` (reply with the single word pong, no file edits) was sent while `agent-handoff.py watch` was up. The watch claimed it and started the agent one second later. The reply body was `pong`, and the child exited 0. The same review showed a hole: the palace watch checkpoints an event when it prints the line, and a failed claim or a crash during the child left that event only in memory.
+- what we learned: The half-minute receive is the watch, not a faster inbox. Durability is a local pending file written before the event is handled and removed only after the child exits or the event is skipped or blocked. A failed claim keeps the event and exits 1 so the next start delivers it first.
+- what to do next time: Start `watch` for the identity before the send. After a watch change, run `selftest` and one real send. Do not treat the palace cursor as proof the child ran.
+
 ## 2026-12-02 — inbox crashed on UTF-8 from the palace CLI
 - host: windows
 - agent: windows-cursor

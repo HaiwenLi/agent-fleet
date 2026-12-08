@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """fleet_common.py — shared helpers for agent-lease.py and agent-worktree.py.
 
-The portable-key logic must exist exactly once. Both scripts copy this file
-next to themselves on each machine (see HANDS-ON.md: install copies all three
-files, then selftest, then hash-compare). Editing this module changes both
-scripts; editing a script's local copy would reintroduce drift.
+The portable-key logic must exist exactly once. HANDS-ON.md copies four
+files into ~/.agents/bin: this module, the two scripts that import it, and
+agent-handoff.py. Then selftest, then hash-compare. Editing this module
+changes both importers; editing a script's local copy would reintroduce drift.
 
 History: agent-lease.py and agent-worktree.py each carried their own copy of
 _portable(); they already drifted once (503927c) and the two copies diverged

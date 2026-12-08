@@ -49,7 +49,7 @@ def _parse_iso(text: str) -> datetime:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-# Portable-key logic lives once in fleet_common.py; install copies all three
+# Portable-key logic lives once in fleet_common.py. HANDS-ON copies four
 # files side by side. Do not reimplement _portable/_resolved here.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet_common import _portable, _resolved
