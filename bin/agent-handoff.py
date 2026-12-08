@@ -19,16 +19,19 @@ ack (applied, failed, blocked, superseded). A claimed ack stays listed.
 A terminal ack closes the request when ack_of is that request, and also
 when the ack shares the request's correlation_id. The live round acks the
 task.reply, not the request, and both share one correlation.
-Lists are paged with --before-event-id. The palace's own page is 50 rows,
-so a single page would let an older terminal ack fall off and a finished
-request look open again. The request list and the ack list run at the same
-time. Once a full ack page is older than every request just read, later
-ack pages are skipped. --limit caps how many open rows are printed. It
-does not cap the scan.
+Lists are paged with --before-event-id. The palace's default page is 50
+rows and it clamps --limit at 500 (min(limit, MAX_LIST_LIMIT), a clamp,
+not an error), so one page can drop an older terminal ack and a finished
+request would look open again. The request list and the ack list run at
+the same time. Once a full ack page is older than every request just
+read, later ack pages are skipped. --limit caps how many open rows are
+printed. It does not cap the scan.
 watch re-reads the acks when it is about to launch, not once at start: a
 terminal ack appended while the watch was up (the normal case for an
 inbound task.reply, which reply acks at once) would otherwise be invisible
 and the watch would start an agent for an event that is already closed.
+Which harnesses a watch can start, the wake types, and the timeout/hold
+defaults come from ~/.mempalace/watch/config.json (--config), not the code.
 reply appends task.reply on that correlation, then acks the reply.
 ack appends event.ack. It does not edit the original event.
 
@@ -313,13 +316,14 @@ def cmd_send(args: argparse.Namespace) -> int:
 def list_all(fetch, base: list[str], page_size: int = 500, older_than=None) -> list[dict]:
     """Every event matching base, newest first.
 
-    fetch(argv) returns one palace page. The palace's own page is 50 rows,
-    so the caller passes an explicit --limit and a full page is continued
-    with --before-event-id (strictly older in append order). A short page,
-    an empty page, or a cursor that does not move ends the walk.
-    older_than(last_event) is checked only after a full page: when it is
-    true, the next page is older still and is not fetched. Events already
-    on the page stay.
+    fetch(argv) returns one palace page. The palace's default page is 50
+    rows and it clamps any --limit at 500 (min(limit, MAX_LIST_LIMIT), a
+    clamp, not an error), so the caller asks for 500 — the largest page
+    there is — and a full page is continued with --before-event-id
+    (strictly older in append order). A short page, an empty page, or a
+    cursor that does not move ends the walk. older_than(last_event) is
+    checked only after a full page: when it is true, the next page is
+    older still and is not fetched. Events already on the page stay.
     """
     if page_size < 1:
         raise ValueError("page_size")
@@ -433,11 +437,76 @@ def inbox_lists(fetch, agent: str) -> tuple[list[dict], list[dict]]:
 
 WAKE_TYPES = frozenset({"task.request", "task.reply"})
 
+# Launcher command templates. Each key is an identity suffix; placeholders are
+# {repo}, {prompt_file}, {prompt_text}. The dict (not the code) is the source of
+# truth for which harnesses a watch can start, so adding kimi/pi is a config
+# edit, not a script edit.
+DEFAULT_LAUNCHERS = {
+    "-cursor": ["cursor-agent", "--cwd", "{repo}", "--always-approve", "--prompt-file", "{prompt_file}"],
+    "-opencode": ["opencode", "run", "--auto", "{prompt_text}"],
+}
+
+DEFAULT_CONFIG = {
+    "launchers": DEFAULT_LAUNCHERS,
+    "wake_types": ["task.request", "task.reply"],
+    "child_timeout": 3600,
+    "hold_limit": 3,
+}
+
+DEFAULT_CONFIG_PATH = Path.home() / ".mempalace" / "watch" / "config.json"
+
+
+def _load_config(path: Path) -> dict:
+    """Merge a user config over the defaults; a missing or broken file falls back.
+
+    launchers merge per key, so a config can add "-kimi" without restating
+    cursor/opencode. Every field is validated, so a bad file cannot wedge the
+    watch.
+    """
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if not path.exists():
+        return cfg
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return cfg
+    if not isinstance(data, dict):
+        return cfg
+    if isinstance(data.get("launchers"), dict):
+        merged = dict(DEFAULT_LAUNCHERS)
+        for key, value in data["launchers"].items():
+            if isinstance(key, str) and isinstance(value, list) and all(isinstance(p, str) for p in value):
+                merged[key] = value
+        cfg["launchers"] = merged
+    if isinstance(data.get("wake_types"), list):
+        cfg["wake_types"] = [t for t in data["wake_types"] if isinstance(t, str)]
+    if isinstance(data.get("child_timeout"), int) and data["child_timeout"] > 0:
+        cfg["child_timeout"] = data["child_timeout"]
+    if isinstance(data.get("hold_limit"), int) and data["hold_limit"] >= 0:
+        cfg["hold_limit"] = data["hold_limit"]
+    return cfg
+
+
+def _render_argv(template: list[str], repo: Path, prompt_file: Path, prompt_text: str) -> list[str]:
+    return [
+        piece.replace("{repo}", str(repo))
+        .replace("{prompt_file}", str(prompt_file))
+        .replace("{prompt_text}", prompt_text)
+        for piece in template
+    ]
+
 
 def project_slug(value: str) -> str:
-    """Same routing slug mempalace task create stores in project/<slug>."""
+    """Same routing slug mempalace task create stores in project/<slug>.
+
+    The palace's task_slug falls back to "project" when a name has no
+    [a-z0-9] characters (mempalace/tasks.py: task_slug(project,
+    fallback="project")), so a Chinese-only repo name routes to
+    project/project. Mirror that fallback or the watch skips such a repo's
+    mail forever (P8).
+    """
     slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
-    return slug[:40].rstrip("_")
+    return slug[:40].rstrip("_") or "project"
 
 
 def stream_project(stream: object) -> str | None:
@@ -496,25 +565,30 @@ def wake_prompt(event: dict, agent: str, repo: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def launcher_argv(agent: str, repo: Path, prompt_file: Path, prompt_text: str) -> list[str] | None:
-    """Argv before resolving .ps1 wrappers. None means this identity is not launched."""
-    if agent.endswith("-cursor"):
-        return [
-            "cursor-agent",
-            "--cwd",
-            str(repo),
-            "--always-approve",
-            "--prompt-file",
-            str(prompt_file),
-        ]
-    if agent.endswith("-opencode"):
-        return ["opencode", "run", "--auto", prompt_text]
+def launcher_argv(
+    agent: str,
+    repo: Path,
+    prompt_file: Path,
+    prompt_text: str,
+    launchers: dict[str, list[str]] | None = None,
+) -> list[str] | None:
+    """Argv before resolving .ps1 wrappers. None means no configured launcher matches."""
+    launchers = launchers if launchers is not None else DEFAULT_LAUNCHERS
+    for suffix, template in launchers.items():
+        if agent.endswith(suffix):
+            return _render_argv(template, repo, prompt_file, prompt_text)
     return None
 
 
-def plan_wake(event: dict, workspace: Path, skipped: dict[str, dict]) -> dict:
+def launcher_matches(agent: str, launchers: dict[str, list[str]] | None = None) -> bool:
+    """True when a configured launcher's suffix matches this identity."""
+    launchers = launchers if launchers is not None else DEFAULT_LAUNCHERS
+    return any(agent.endswith(suffix) for suffix in launchers)
+
+
+def plan_wake(event: dict, workspace: Path, skipped: dict[str, dict], wake_types=WAKE_TYPES) -> dict:
     eid = event.get("id") if isinstance(event.get("id"), str) else ""
-    if not eid or eid in skipped or event.get("type") not in WAKE_TYPES:
+    if not eid or eid in skipped or event.get("type") not in wake_types:
         return {"action": "ignore", "event": eid}
     reason, repo = match_repo(workspace, event.get("stream"))
     if reason != "one" or repo is None:
@@ -778,12 +852,13 @@ def _hold_lock(path: Path):
 
 
 def _try_ack(agent: str, argv: list[str], action: str, event: str, log_dir: Path) -> bool:
-    """Run one ack; on failure log the action and return False (caller holds)."""
+    """Run one ack; log the action on success, action_failed on failure."""
     try:
         _call_mempalace(argv)
+        _watch_line(log_dir, {"watch": agent, "action": action, "event": event})
         return True
     except RuntimeError as exc:
-        _watch_line(log_dir, {"watch": agent, "action": action, "event": event, "detail": str(exc)[:300]})
+        _watch_line(log_dir, {"watch": agent, "action": action + "_failed", "event": event, "detail": str(exc)[:300]})
         return False
 
 
@@ -861,6 +936,16 @@ def cmd_watch(args: argparse.Namespace) -> int:
         return _emit({"ok": False, "reason": "workspace_missing"}, 2)
     log_dir = Path(args.log_dir).expanduser()
     skip_path = Path(args.skip_file).expanduser()
+    config_path = Path(getattr(args, "config", None) or DEFAULT_CONFIG_PATH).expanduser()
+    cfg = _load_config(config_path)
+    launchers: dict[str, list[str]] = cfg["launchers"]
+    wake_types = set(cfg["wake_types"])
+    child_timeout = getattr(args, "child_timeout", None)
+    if child_timeout is None:
+        child_timeout = cfg["child_timeout"]
+    hold_limit = getattr(args, "hold_limit", None)
+    if hold_limit is None:
+        hold_limit = cfg["hold_limit"]
     skipped = _load_skips(skip_path)
     _watch_line(
         log_dir,
@@ -870,6 +955,9 @@ def cmd_watch(args: argparse.Namespace) -> int:
             "workspace": str(workspace),
             "dry_run": bool(args.dry_run),
             "skipped": len(skipped),
+            "config": str(config_path),
+            "launchers": sorted(launchers),
+            "wake_types": sorted(wake_types),
         },
     )
     if args.dry_run:
@@ -909,7 +997,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                 pending_path,
                 pending,
                 eid,
-                args.hold_limit,
+                hold_limit,
                 skip_path,
                 skipped,
                 log_dir,
@@ -919,7 +1007,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
     def step(event: dict):
         nonlocal child
-        plan = plan_wake(event, workspace, skipped)
+        plan = plan_wake(event, workspace, skipped, wake_types)
         eid = plan.get("event") or ""
 
         def drop() -> None:
@@ -934,7 +1022,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                 _save_skips(skip_path, skipped)
             _watch_line(log_dir, {"watch": args.agent, **plan})
             return "done", drop if eid else None
-        if not (args.agent.endswith("-cursor") or args.agent.endswith("-opencode")):
+        if not launcher_matches(args.agent, launchers):
             # A config error, not a routable event: drop and log only. Do not
             # add to the skip file, or a fixed launcher would never see it.
             _watch_line(log_dir, {"watch": args.agent, "action": "unknown_agent", "event": eid})
@@ -959,13 +1047,13 @@ def cmd_watch(args: argparse.Namespace) -> int:
         prompt_path = log_dir / f"{stem}.prompt.txt"
         log_dir.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(prompt, encoding="utf-8")
-        argv = launcher_argv(args.agent, Path(plan["repo"]), prompt_path, prompt)
+        argv = launcher_argv(args.agent, Path(plan["repo"]), prompt_path, prompt, launchers)
         assert argv is not None
         if event.get("type") == "task.request":
             if not _try_ack(
                 args.agent,
                 ["logstream", "ack", "--json", "--from-agent", args.agent, "--status", "claimed", eid],
-                "claim_failed",
+                "claimed",
                 eid,
                 log_dir,
             ):
@@ -997,7 +1085,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                         str(exc)[:300],
                         eid,
                     ],
-                    "blocked_failed",
+                    "blocked",
                     eid,
                     log_dir,
                 ):
@@ -1011,7 +1099,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         def finish(proc: subprocess.Popen[str] = started, handle=child_handle, event_id: str = eid) -> None:
             nonlocal child
             child = proc
-            _wait_child(proc, handle, args.agent, event_id, log_dir, args.child_timeout)
+            _wait_child(proc, handle, args.agent, event_id, log_dir, child_timeout)
             child = None
             forget(event_id)
 
@@ -1065,7 +1153,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                     _watch_line(log_dir, {"watch": args.agent, "action": "bad_json"})
                     continue
                 for event in payload.get("events") or []:
-                    if isinstance(event, dict) and event.get("type") in WAKE_TYPES:
+                    if isinstance(event, dict) and event.get("type") in wake_types:
                         remember(event)
                         events.put(event)
             events.put(None)
@@ -1201,6 +1289,10 @@ def selftest() -> int:
 
     if project_slug("ai-app-designer") != "ai_app_designer":
         return _emit({"ok": False, "selftest": "project_slug"}, 1)
+    # The palace's task_slug falls back to "project" for a slugless name;
+    # mirror it or such a repo's mail is skipped forever (P8).
+    if project_slug("中文名") != "project" or project_slug("---") != "project":
+        return _emit({"ok": False, "selftest": "project_slug_fallback"}, 1)
     with tempfile.TemporaryDirectory() as slug_root:
         root = Path(slug_root)
         (root / "ai-app-designer").mkdir()
@@ -1252,6 +1344,33 @@ def selftest() -> int:
         or opencode_argv[:3] != ["opencode", "run", "--auto"]
     ):
         return _emit({"ok": False, "selftest": "launcher"}, 1)
+    # A config adds a harness without editing the script, and an identity with
+    # no configured launcher is not launched.
+    kimi_argv = launcher_argv(
+        "windows-kimi", Path("repo"), Path("prompt.txt"), "hello", {"-kimi": ["kimi", "run", "{prompt_text}"]}
+    )
+    if kimi_argv != ["kimi", "run", "hello"]:
+        return _emit({"ok": False, "selftest": "launcher_config", "argv": kimi_argv}, 1)
+    if launcher_argv("windows-pi", Path("repo"), Path("prompt.txt"), "hello") is not None:
+        return _emit({"ok": False, "selftest": "launcher_unconfigured"}, 1)
+    with tempfile.TemporaryDirectory() as cfg_root:
+        cfg_file = Path(cfg_root) / "config.json"
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "launchers": {"-kimi": ["kimi", "run", "{prompt_text}"]},
+                    "wake_types": ["task.request"],
+                    "child_timeout": 60,
+                    "hold_limit": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = _load_config(cfg_file)
+        if "-cursor" not in loaded["launchers"] or "-kimi" not in loaded["launchers"]:
+            return _emit({"ok": False, "selftest": "config_merge"}, 1)
+        if loaded["wake_types"] != ["task.request"] or loaded["child_timeout"] != 60 or loaded["hold_limit"] != 1:
+            return _emit({"ok": False, "selftest": "config_fields"}, 1)
     prompt = wake_prompt({"id": "evt_live", "type": "task.request", "body": "pong"}, "windows-cursor", "/repo")
     if (
         "already claimed" not in prompt
@@ -1514,6 +1633,7 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(skip_path),
+            config=str(root / "watch" / "config.json"),
             child_timeout=3600,
             hold_limit=3,
             dry_run=False,
@@ -1555,6 +1675,7 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(skip_path),
+            config=str(root / "watch" / "config.json"),
             child_timeout=3600,
             hold_limit=3,
             dry_run=False,
@@ -1586,6 +1707,7 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(root / "watch" / "agent.skip.json"),
+            config=str(root / "watch" / "config.json"),
             child_timeout=3600,
             hold_limit=3,
             dry_run=False,
@@ -1637,6 +1759,7 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(root / "watch" / "agent.skip.json"),
+            config=str(root / "watch" / "config.json"),
             child_timeout=3600,
             hold_limit=3,
             dry_run=False,
@@ -1840,8 +1963,9 @@ def main(argv: list[str] | None = None) -> int:
     watch.add_argument("--workspace", required=True)
     watch.add_argument("--log-dir", default=str(Path.home() / ".mempalace" / "watch" / "logs"))
     watch.add_argument("--skip-file", default="")
-    watch.add_argument("--child-timeout", type=int, default=3600)
-    watch.add_argument("--hold-limit", type=int, default=3)
+    watch.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    watch.add_argument("--child-timeout", type=int, default=None)
+    watch.add_argument("--hold-limit", type=int, default=None)
     watch.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("selftest")

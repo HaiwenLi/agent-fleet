@@ -321,8 +321,11 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
         )
         return 0
     proc = _git(root, ["branch", "-d", branch], check=False)
-    marker.unlink(missing_ok=True)
     if proc.returncode != 0:
+        # The marker survives: the hint tells the owner to merge and retry,
+        # and that retry must pass the ownership check again. Unlinking here
+        # dead-ends it at no_owner_marker, where only --force remains —
+        # which deletes the branch this exit kept on purpose.
         print(
             json.dumps(
                 {
@@ -330,12 +333,13 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                     "reason": "branch_unmerged_kept",
                     "path": _portable(dest),
                     "branch": branch,
-                    "hint": "worktree removed, branch kept. Merge or push it, or re-run with --force to delete.",
+                    "hint": "worktree removed, branch kept. Merge or push it, then retry, or re-run with --force to delete.",
                 },
                 ensure_ascii=False,
             )
         )
         return 1
+    marker.unlink(missing_ok=True)
     print(
         json.dumps(
             {"ok": True, "path": _portable(dest), "removed": True, "branch": branch},
@@ -407,6 +411,20 @@ def selftest() -> int:
         rc = remove(str(tmp), "review-p3", "agent-a", force=False)
         if rc != 1:
             raise SystemExit(f"unmerged remove should exit 1, got {rc}")
+        # The marker must survive branch_unmerged_kept: the hint says merge
+        # then retry, so the retry has to pass the ownership check and finish,
+        # not dead-end at no_owner_marker.
+        _git(tmp, ["merge", "wt/review-p3"], extra_env=env)
+        rc = remove(str(tmp), "review-p3", "agent-a", force=False)
+        if rc != 0:
+            raise SystemExit(f"retry after merge should succeed, got {rc}")
+        # force still deletes an unmerged branch outright
+        rc = add(str(tmp), "review-p3", "agent-a")
+        if rc != 0:
+            raise SystemExit(f"re-add after retry failed: {rc}")
+        (dest / "change2.txt").write_text("more unmerged", encoding="utf-8")
+        _git(dest, ["add", "change2.txt"], extra_env=env)
+        _git(dest, ["commit", "-m", "more unmerged work"], extra_env=env)
         rc = remove(str(tmp), "review-p3", "agent-a", force=True)
         if rc != 0:
             raise SystemExit(f"forced remove should succeed, got {rc}")

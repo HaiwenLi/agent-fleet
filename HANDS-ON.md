@@ -179,7 +179,7 @@ One watch per identity stays running (daily loop step 5). It owns files under
 | `<agent>.skip.json` | Event ids this watch will not deliver again, as `{id: {reason, at}}` |
 | `<agent>.pending.json` | Events owed but not yet delivered; written before handling, removed after |
 | `<agent>.lock` | Advisory lock; a second watch for the same identity exits 1 `watch_locked` |
-| `logs/watch.log` | One JSON line per action (`up`, `launch`, `child_exit`, `held`, `give_up`, …) |
+| `logs/watch.log` | One JSON line per action (`up`, `claimed`, `launch`, `child_exit`, `held`, `give_up`, `watch_locked`, …) |
 | `logs/<stem>.prompt.txt` | The prompt the woken agent reads |
 | `logs/<stem>.child.log` | The woken agent's stdout and stderr |
 
@@ -191,6 +191,31 @@ A held event is retried on each start. After `--hold-limit` (default 3) holds it
 is moved to the skip file and dropped, which breaks a boot loop against a
 persistently failing palace. `--child-timeout` (default 3600 s) kills a child
 that overruns and leaves its request open (claimed) for inspection.
+
+### Configuration
+
+Launcher commands, wake types, and the defaults are read from
+`~/.mempalace/watch/config.json` (override with `--config`). Missing keys fall
+back to the built-in defaults, and `launchers` merge per key, so adding a
+harness does not restate the others:
+
+```json
+{
+  "launchers": {
+    "-cursor": ["cursor-agent", "--cwd", "{repo}", "--always-approve", "--prompt-file", "{prompt_file}"],
+    "-opencode": ["opencode", "run", "--auto", "{prompt_text}"],
+    "-kimi": ["kimi", "run", "{prompt_text}"]
+  },
+  "wake_types": ["task.request", "task.reply"],
+  "child_timeout": 3600,
+  "hold_limit": 3
+}
+```
+
+Placeholders are `{repo}`, `{prompt_file}`, `{prompt_text}`. `--child-timeout`
+and `--hold-limit` on the command line still win over the config. The `up` log
+line reports the config path and the resolved launchers/wake types, so a
+misconfigured harness is visible in `logs/watch.log` before any mail arrives.
 
 ## If stuck
 

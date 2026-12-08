@@ -20,6 +20,20 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-08 — first full cross-harness round: the live loop found what the fakes could not
+- host: windows
+- agent: windows-opencode
+- what happened: OpenCode sent a review task to windows-grok through the watch. Grok ran 31 minutes read-only, delivered a `task.reply` (2807 bytes) through `agent-handoff.py reply`, acked applied, and the inbox went to zero. All three of its findings verified against source: (1) `remove` unlinked the owner marker before checking `branch -d`, so `branch_unmerged_kept` dead-ended the retry at `no_owner_marker` and only `--force` remained; (2) `project_slug` returned `""` where the palace's `task_slug` falls back to `"project"` (mempalace/tasks.py), so a slugless repo name's mail was skipped forever; (3) a not-yet-created lease path was case-sensitive because `Path.resolve` keeps the caller's spelling of a missing leaf.
+- what we learned: The live round is where the real defects surface — all three survived every selftest and the earlier probes. Grok also corrected the paging claim with the palace source: `--limit` is clamped at 500 (`MAX_LIST_LIMIT`, min not reject), the default page is 50. Probes show behavior; source shows the rule.
+- what to do next time: Run one real cross-harness round before calling a handoff feature done. When a doc cites a palace constant, read the palace source for it (logstream.py `MAX_LIST_LIMIT`, tasks.py `task_slug`), not just a probe. Keep the owner marker on any exit that asks the owner to retry.
+
+## 2026-12-08 — onboarding a harness: the child log names the flag conflict
+- host: windows
+- agent: windows-opencode
+- what happened: First real OpenCode→Grok handoff through the watch. The watch claimed the request, launched grok, and grok exited rc=2 in one second with `the argument '--single [<PROMPT>]' cannot be used with '--prompt-file <PATH>'`. The `child.log` named the exact incompatibility; the fix was one line in `config.json` (drop `--single` — `--prompt-file` already implies grok's headless single-turn mode), a watch restart (the config is read once at start), and a re-send. The second run launched grok (`agent-host.exe`) and the review started.
+- what we learned: `--prompt-file` is itself the headless single-turn form; `--single` is the inline-prompt form and the two are mutually exclusive. A watch config change needs a restart to take effect. Onboarding a new harness needed zero code changes — config only, which is what the open-launcher design was for.
+- what to do next time: Onboard a harness with one cheap probe request and read `child.log` first — the error text names the flag conflict. Restart the watch after any config change. The palace-cursor leftovers of a failed attempt (request stays `claimed`) are closed with `ack --status failed`.
+
 ## 2026-12-08 — a palace contract read once at watch start is a second copy of the palace
 - host: windows
 - agent: windows-opencode

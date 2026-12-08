@@ -56,7 +56,12 @@ from fleet_common import _portable, _resolved  # noqa: E402  (sibling import aft
 
 
 def _norm(path: str) -> str:
-    return _portable(_resolved(path))
+    key = _portable(_resolved(path))
+    # Windows filesystems are case-insensitive, but Path.resolve keeps the
+    # caller's spelling of a leaf that does not exist yet, so Foo.txt and
+    # foo.txt were two keys until the file appeared. Fold the key's case on
+    # Windows so both spellings claim the same lease. POSIX stays exact.
+    return key.lower() if os.name == "nt" else key
 
 
 def _connect(db: Path) -> sqlite3.Connection:
@@ -251,6 +256,17 @@ def selftest() -> int:
         rc = acquire(db, probe, "agent-a", "steal expired", 60)
         if rc != 0:
             raise SystemExit(f"steal expired failed: {rc}")
+        # A not-yet-created path folds case on Windows: both spellings are
+        # one key, so the second acquire blocks.
+        if os.name == "nt":
+            upper = str(Path(tempfile.gettempdir()) / "agent-lease-case-fold-probe-unique.TXT")
+            rc = acquire(db, upper, "agent-a", "case fold", 60)
+            if rc != 0:
+                raise SystemExit(f"case-fold acquire failed: {rc}")
+            lower = str(Path(tempfile.gettempdir()) / "agent-lease-case-fold-probe-unique.txt")
+            rc = acquire(db, lower, "agent-b", "should block", 60)
+            if rc != 1:
+                raise SystemExit(f"case-fold acquire should block, got {rc}")
         print(json.dumps({"ok": True, "selftest": "passed"}))
         return 0
     finally:
