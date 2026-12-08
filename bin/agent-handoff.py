@@ -1365,7 +1365,124 @@ def _load_self():
     return module
 
 
-def selftest() -> int:
+def _live_round(agent: str) -> int:
+    """One real palace round under a smoke identity (P10).
+
+    The hermetic selftest drives every cmd_* with fakes, so a pass proves
+    the code matches our assumptions, not the palace. This round reuses
+    the production cmd_send / cmd_inbox / cmd_reply paths against the
+    real CLI - the same argv builders, the same JSON parsing, the same
+    paging and inbox join - and asserts the contract end to end: send
+    -> the request appears open in the inbox join -> reply (body through
+    --body-file) + applied ack -> the request is closed.
+
+    Runs under a smoke identity so real inboxes are never polluted; the
+    events stay in the append-only log, which is what a smoke identity
+    is for. Skips with rc 0 when no palace is installed - CI has none
+    and must stay green.
+    """
+    if _mempalace() is None:
+        print(json.dumps({"ok": True, "selftest": "live", "skipped": "mempalace_missing"}))
+        return 0
+    repo = Path(__file__).resolve().parent.parent
+
+    def run(fn, ns: argparse.Namespace) -> tuple[int, dict]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fn(ns)
+        lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+        try:
+            return rc, json.loads(lines[-1])
+        except (ValueError, IndexError):
+            return rc, {}
+
+    baseline_rc, baseline = run(cmd_inbox, argparse.Namespace(agent=agent, limit=0))
+    if baseline_rc != 0:
+        return _emit(
+            {"ok": False, "selftest": "live", "reason": "inbox_failed", "detail": baseline}, 1
+        )
+    baseline_ids = {row.get("id") for row in baseline.get("open") or []}
+
+    send_ns = argparse.Namespace(
+        from_agent=agent,
+        to_agent=agent,
+        goal="live smoke: palace contract round (send -> inbox -> reply -> ack)",
+        done="reply + applied ack; the inbox returns to its baseline",
+        repo=str(repo),
+        project="",
+        dry_run=False,
+    )
+    send_rc, sent = run(cmd_send, send_ns)
+    task = sent.get("task") if isinstance(sent.get("task"), dict) else {}
+    event_id = task.get("id")
+    if send_rc != 0 or not isinstance(event_id, str) or not event_id:
+        return _emit(
+            {"ok": False, "selftest": "live", "reason": "send_failed", "rc": send_rc, "detail": sent},
+            1,
+        )
+
+    mid_rc, mid = run(cmd_inbox, argparse.Namespace(agent=agent, limit=0))
+    open_ids = {row.get("id") for row in mid.get("open") or []}
+    if mid_rc != 0 or event_id not in open_ids:
+        return _emit(
+            {
+                "ok": False,
+                "selftest": "live",
+                "reason": "request_not_open_after_send",
+                "event": event_id,
+                "rc": mid_rc,
+            },
+            1,
+        )
+
+    reply_ns = argparse.Namespace(
+        agent=agent,
+        event=event_id,
+        body="pong (live smoke round)",
+        status="applied",
+        dry_run=False,
+    )
+    reply_rc, replied = run(cmd_reply, reply_ns)
+    if reply_rc != 0:
+        return _emit(
+            {"ok": False, "selftest": "live", "reason": "reply_failed", "event": event_id, "detail": replied},
+            1,
+        )
+
+    end_rc, end = run(cmd_inbox, argparse.Namespace(agent=agent, limit=0))
+    end_ids = {row.get("id") for row in end.get("open") or []}
+    if end_rc != 0 or event_id in end_ids:
+        return _emit(
+            {
+                "ok": False,
+                "selftest": "live",
+                "reason": "request_still_open_after_reply",
+                "event": event_id,
+                "rc": end_rc,
+            },
+            1,
+        )
+    leftover = sorted(str(i) for i in (end_ids - baseline_ids))
+    return _emit(
+        {
+            "ok": True,
+            "selftest": "live",
+            "round": event_id,
+            "baseline_open": len(baseline_ids),
+            "final_open": len(end_ids),
+            "new_leftovers": leftover,
+        },
+        0,
+    )
+
+
+def selftest(live: bool = False, agent: str = "windows-smoke") -> int:
+    # Snapshot the CLI flags before ~800 lines of test body: a test local
+    # named `live` or `agent` must never rebind them (one did - the ack-page
+    # fake event - and a plain `selftest` fired a real palace round). Plain
+    # selftest stays hermetic so CI without a palace stays green.
+    run_live = bool(live)
+    smoke_agent = agent or "windows-smoke"
     sample = [
         {"id": "evt_a", "type": "task.request", "status": "open"},
         {"id": "evt_b", "type": "task.request", "status": "open"},
@@ -1678,7 +1795,7 @@ def selftest() -> int:
     if safe_name("../evil/id") != "evil_id" or safe_name("..") != "event":
         return _emit({"ok": False, "selftest": "safe_name"}, 1)
 
-    live = {"id": "evt_live", "type": "task.reply", "created_at": "2026-12-08T00:00:00Z"}
+    live_event = {"id": "evt_live", "type": "task.reply", "created_at": "2026-12-08T00:00:00Z"}
     ack_calls: list[list[str]] = []
 
     def _ack_pages(argv: list[str]) -> dict:
@@ -1697,13 +1814,13 @@ def selftest() -> int:
             ]
         }
 
-    fresh = acks_since(_ack_pages, live, page_size=2)
+    fresh = acks_since(_ack_pages, live_event, page_size=2)
     since_value = None
     if ack_calls and "--since-created-at" in ack_calls[0]:
         since_value = ack_calls[0][ack_calls[0].index("--since-created-at") + 1]
     if since_value != "2026-12-08T00:00:00Z":
         return _emit({"ok": False, "selftest": "acks_since_since_arg", "argv": ack_calls[0] if ack_calls else []}, 1)
-    if not finished_event(live, fresh):
+    if not finished_event(live_event, fresh):
         return _emit({"ok": False, "selftest": "acks_since_closes"}, 1)
 
     # No stamp cannot be bounded, so the whole ack log is read without the arg.
@@ -2175,7 +2292,9 @@ def selftest() -> int:
     if reply_rc != 0 or "--body-file" not in append_argv:
         return _emit({"ok": False, "selftest": "reply_body_file", "rc": reply_rc, "argv": append_argv}, 1)
 
-    return _emit({"ok": True, "selftest": "passed"}, 0)
+    if not run_live:
+        return _emit({"ok": True, "selftest": "passed"}, 0)
+    return _live_round(smoke_agent)
 
 
 def _sha256(path: Path) -> str:
@@ -2270,7 +2389,9 @@ def main(argv: list[str] | None = None) -> int:
     watch.add_argument("--hold-limit", type=int, default=None)
     watch.add_argument("--dry-run", action="store_true")
 
-    sub.add_parser("selftest")
+    selftest_cmd = sub.add_parser("selftest")
+    selftest_cmd.add_argument("--live", action="store_true")
+    selftest_cmd.add_argument("--agent", default="windows-smoke")
     install = sub.add_parser("install-check")
     install.add_argument("--dir", default=str(Path.home() / ".agents" / "bin"))
     args = parser.parse_args(argv)
@@ -2278,7 +2399,7 @@ def main(argv: list[str] | None = None) -> int:
         safe = safe_name(args.agent)
         args.skip_file = str(Path.home() / ".mempalace" / "watch" / f"{safe}.skip.json")
     if args.cmd == "selftest":
-        return selftest()
+        return selftest(live=args.live, agent=args.agent)
     if args.cmd == "install-check":
         return cmd_install_check(args)
     if args.cmd == "send":

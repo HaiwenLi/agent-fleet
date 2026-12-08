@@ -43,6 +43,21 @@ python3 ~/.agents/bin/agent-handoff.py selftest
 
 Done when each command prints `"selftest": "passed"`. Exit non-zero means stop; do not skip.
 
+A plain `selftest` is hermetic (fakes only), so it runs anywhere — including
+CI with no palace. When a change touches anything palace-facing — an argv
+builder, a response shape, the paging, the inbox join — also run one real
+round (P10):
+
+```
+python ./bin/agent-handoff.py selftest --live
+```
+
+It sends, reads the inbox join, replies through `--body-file`, acks
+applied, and asserts the request closes — all through the production
+`cmd_*` paths, under the `windows-smoke` identity so real inboxes are
+never polluted. It prints `"selftest": "live"` with the round's event id,
+and skips with rc 0 where no palace is installed.
+
 Then verify the installed copies are byte-identical to the repo (selftest green does not prove this — a copied script can drift). Windows:
 
 ```

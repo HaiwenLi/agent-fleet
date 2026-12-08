@@ -20,6 +20,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-09 — a test local named `live` shadowed the CLI flag: plain selftest fired a real round
+- host: windows
+- agent: windows-opencode
+- what happened: Adding `selftest --live` (P10, one real palace round under the smoke identity) made the plain hermetic `selftest` fire a live round too. Cause: the ~800-line test body already had a local `live = {...}` (the ack-page fake event); the new `live: bool = False` parameter shares the function scope, so by the time the gate read `if not live` it held the fake-event dict — truthy. Fixed by renaming the local (`live_event`) and snapshotting the CLI flags (`run_live` / `smoke_agent`) at function entry, so no future test local can rebind them. Red-without-fix: reverting both guards makes a plain selftest leak a live call into its output.
+- what we learned: Parameters of a giant function are writable by every line inside it, and a selftest body is exactly where locals with CLI-flag-shaped names appear. Green hermetic output was the only signal something was off — the plain selftest printed a `"selftest": "live"` line instead of `"passed"`.
+- what to do next time: When adding CLI flags to a subcommand implemented as one giant function with a big test body inside, snapshot the flags into dedicated names at the top and gate on those. Read the first run's output line by line: a plain selftest printing anything but its own result is the smell.
+
 ## 2026-12-08 — an external patch on the public repo: verify premises, then trust the tests
 - host: windows
 - agent: windows-opencode
