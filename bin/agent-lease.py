@@ -66,34 +66,50 @@ def _norm(path: str) -> str:
 
 def _connect(db: Path) -> sqlite3.Connection:
     db.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(db), timeout=10)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA busy_timeout=5000")
-    con.execute(
-        """
-        CREATE TABLE IF NOT EXISTS leases (
-            path TEXT PRIMARY KEY,
-            agent TEXT NOT NULL,
-            intent TEXT NOT NULL DEFAULT '',
-            acquired_at TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-            epoch INTEGER NOT NULL DEFAULT 1
+    con = sqlite3.connect(str(db), timeout=10, isolation_level=None)
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=10000")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS leases (
+                path TEXT PRIMARY KEY,
+                agent TEXT NOT NULL,
+                intent TEXT NOT NULL DEFAULT '',
+                acquired_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                epoch INTEGER NOT NULL DEFAULT 1
+            )
+            """
         )
-        """
-    )
+    except Exception:
+        con.close()
+        raise
     return con
 
 
+def _rollback_quietly(con: sqlite3.Connection | None) -> None:
+    if con is not None and con.in_transaction:
+        try:
+            con.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+
 def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
+    if not agent.strip():
+        print(json.dumps({"ok": False, "reason": "bad_agent"}, ensure_ascii=False))
+        return 2
     if ttl <= 0:
         print(json.dumps({"ok": False, "reason": "bad_ttl", "ttl": ttl}, ensure_ascii=False))
         return 2
     path = _norm(path)
     now = _utc_now()
     expires = now + timedelta(seconds=ttl)
-    con = _connect(db)
+    con: sqlite3.Connection | None = None
     try:
+        con = _connect(db)
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchone()
         if row is not None and _parse_iso(row["expires_at"]) > now and row["agent"] != agent:
@@ -142,24 +158,35 @@ def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
             )
         )
         return 0
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
+        _rollback_quietly(con)
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
     finally:
-        con.close()
+        if con is not None:
+            con.close()
 
 
 def release(db: Path, path: str, agent: str) -> int:
+    if not agent.strip():
+        print(json.dumps({"ok": False, "reason": "bad_agent"}, ensure_ascii=False))
+        return 2
     path = _norm(path)
     now = _utc_now()
-    con = _connect(db)
+    con: sqlite3.Connection | None = None
     try:
+        con = _connect(db)
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchone()
         if row is None or _parse_iso(row["expires_at"]) <= now:
             con.execute("DELETE FROM leases WHERE path = ?", (path,))
             con.execute("COMMIT")
-            print(json.dumps({"ok": True, "path": path, "released": False, "reason": "absent"}))
+            print(
+                json.dumps(
+                    {"ok": True, "path": path, "released": False, "reason": "absent"},
+                    ensure_ascii=False,
+                )
+            )
             return 0
         if row["agent"] != agent:
             con.execute("ROLLBACK")
@@ -177,19 +204,27 @@ def release(db: Path, path: str, agent: str) -> int:
             return 1
         con.execute("DELETE FROM leases WHERE path = ?", (path,))
         con.execute("COMMIT")
-        print(json.dumps({"ok": True, "path": path, "released": True, "agent": agent}))
+        print(
+            json.dumps(
+                {"ok": True, "path": path, "released": True, "agent": agent},
+                ensure_ascii=False,
+            )
+        )
         return 0
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
+        _rollback_quietly(con)
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
     finally:
-        con.close()
+        if con is not None:
+            con.close()
 
 
 def status(db: Path, path: str | None) -> int:
     now = _utc_now()
-    con = _connect(db)
+    con: sqlite3.Connection | None = None
     try:
+        con = _connect(db)
         if path:
             path = _norm(path)
             rows = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchall()
@@ -208,24 +243,52 @@ def status(db: Path, path: str | None) -> int:
                     "expired": expired,
                 }
             )
-        print(json.dumps({"ok": True, "now": _iso(now), "leases": live}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {"ok": True, "now": _iso(now), "leases": live},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
     finally:
-        con.close()
+        if con is not None:
+            con.close()
 
 
 def selftest() -> int:
+    if _portable(Path.home().resolve()) != "~":
+        raise SystemExit(f"_portable(home) should be '~', got {_portable(Path.home().resolve())!r}")
     fd, name = tempfile.mkstemp(prefix="agent-lease-", suffix=".sqlite")
     os.close(fd)
     db = Path(name)
+    bad_db_dir = Path(tempfile.mkdtemp(prefix="agent-lease-bad-"))
     probe = str(Path(tempfile.gettempdir()) / "agent-lease-probe.txt")
     try:
+        rc = acquire(db, probe, "", "empty agent", 60)
+        if rc != 2:
+            raise SystemExit(f"empty agent should be bad args (2), got {rc}")
+        rc = release(db, probe, "   ")
+        if rc != 2:
+            raise SystemExit(f"whitespace agent release should be bad args (2), got {rc}")
+        rc = status(bad_db_dir, None)
+        if rc != 4:
+            raise SystemExit(f"unopenable db path should exit 4, got {rc}")
         rc = acquire(db, probe, "agent-a", "first hold", 60)
         if rc != 0:
             raise SystemExit(f"first acquire failed: {rc}")
+        # Same-agent acquire on a live row renews (epoch bumps to 2).
+        rc = acquire(db, probe, "agent-a", "renew hold", 60)
+        if rc != 0:
+            raise SystemExit(f"same-agent renew failed: {rc}")
+        con = _connect(db)
+        row = con.execute("SELECT epoch FROM leases WHERE path = ?", (_norm(probe),)).fetchone()
+        con.close()
+        if row is None or int(row["epoch"]) != 2:
+            raise SystemExit(f"renew should bump epoch to 2, got {row['epoch'] if row else None}")
         rc = acquire(db, probe, "agent-a", "bad ttl", 0)
         if rc != 2:
             raise SystemExit(f"zero ttl should be bad args (2), got {rc}")
@@ -241,6 +304,9 @@ def selftest() -> int:
         rc = release(db, probe, "agent-a")
         if rc != 0:
             raise SystemExit(f"holder release failed: {rc}")
+        rc = release(db, probe, "agent-a")
+        if rc != 0:
+            raise SystemExit(f"absent release should succeed (0), got {rc}")
         rc = acquire(db, probe, "agent-b", "after release", 60)
         if rc != 0:
             raise SystemExit(f"acquire after release failed: {rc}")
@@ -251,7 +317,6 @@ def selftest() -> int:
             "UPDATE leases SET expires_at=? WHERE path=?",
             (past, _norm(probe)),
         )
-        con.commit()
         con.close()
         rc = acquire(db, probe, "agent-a", "steal expired", 60)
         if rc != 0:
@@ -270,6 +335,10 @@ def selftest() -> int:
         print(json.dumps({"ok": True, "selftest": "passed"}))
         return 0
     finally:
+        try:
+            bad_db_dir.rmdir()
+        except OSError:
+            pass
         try:
             db.unlink(missing_ok=True)
             Path(str(db) + "-wal").unlink(missing_ok=True)

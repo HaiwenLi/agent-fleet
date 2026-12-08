@@ -100,7 +100,7 @@ def _spawn_mempalace(argv: list[str]) -> subprocess.CompletedProcess[str] | None
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     return subprocess.run(
-        [exe, *argv],
+        [*_command(exe), *argv],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -114,6 +114,8 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -205,7 +207,13 @@ def open_requests(events: list[dict]) -> list[dict]:
     return open_rows
 
 
-def reply_append_argv(request: dict, agent: str, body: str, status: str) -> list[str]:
+def reply_append_argv(
+    request: dict,
+    agent: str,
+    body: str,
+    status: str,
+    body_file: Path | None = None,
+) -> list[str]:
     """Argv for mempalace logstream append of one task.reply. No I/O."""
     stream = request.get("stream") if isinstance(request.get("stream"), str) else ""
     room = request.get("room") if isinstance(request.get("room"), str) and request.get("room") else "delegation"
@@ -231,9 +239,11 @@ def reply_append_argv(request: dict, agent: str, body: str, status: str) -> list
         corr,
         "--status",
         status,
-        "--body",
-        body,
     ]
+    if body_file is not None:
+        argv.extend(["--body-file", str(body_file)])
+    else:
+        argv.extend(["--body", body])
     branch = request.get("branch")
     if isinstance(branch, str) and branch:
         argv.extend(["--branch", branch])
@@ -247,13 +257,20 @@ def reply_append_argv(request: dict, agent: str, body: str, status: str) -> list
 
 
 def _parse_json(text: str) -> dict:
-    start = text.find("{")
-    if start < 0:
-        raise ValueError("no json from mempalace")
-    parsed = json.loads(text[start:])
-    if not isinstance(parsed, dict):
-        raise ValueError("mempalace json was not an object")
-    return parsed
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start < 0:
+            raise ValueError("no json from mempalace")
+        try:
+            parsed, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(parsed, dict) and not text[end:].strip():
+            return parsed
+        pos = start + 1
 
 
 def _run_mempalace(argv: list[str], dry_run: bool) -> int:
@@ -276,6 +293,13 @@ def _run_mempalace(argv: list[str], dry_run: bool) -> int:
 
 
 def cmd_send(args: argparse.Namespace) -> int:
+    if (
+        not args.from_agent.strip()
+        or not args.to_agent.strip()
+        or not args.goal.strip()
+        or not args.done.strip()
+    ):
+        return _emit({"ok": False, "reason": "bad_args"}, 2)
     try:
         project, branch, commit = project_facts(Path(args.repo))
     except ValueError as exc:
@@ -373,18 +397,31 @@ def acks_since(fetch, event: dict, page_size: int = 500) -> list[dict]:
     return list_all(fetch, base, page_size=page_size)
 
 
-def oldest_created_at(events: list[dict]) -> str | None:
-    """Earliest created_at, or None if any row has no stamp.
+def _parse_iso_ts(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
-    A missing stamp means the caller cannot prove a cutoff, so it must
-    read the rest of the log.
+
+def oldest_created_at(events: list[dict]) -> datetime | None:
+    """Earliest created_at as UTC datetime, or None if any row has no valid stamp.
+
+    A missing or unparseable stamp means the caller cannot prove a cutoff, so
+    it must read the rest of the log.
     """
-    stamps: list[str] = []
+    stamps: list[datetime] = []
     for event in events:
-        stamp = event.get("created_at")
-        if not isinstance(stamp, str) or not stamp:
+        dt = _parse_iso_ts(event.get("created_at"))
+        if dt is None:
             return None
-        stamps.append(stamp)
+        stamps.append(dt)
     if not stamps:
         return None
     return min(stamps)
@@ -396,7 +433,8 @@ def inbox_lists(fetch, agent: str) -> tuple[list[dict], list[dict]]:
     The two palace reads overlap. After the request read publishes its
     oldest created_at, a later full ack page older than that stamp is
     skipped. An ack is appended after its request, so an older stamp
-    cannot close one of these requests.
+    cannot close one of these requests. When there are zero requests, no
+    further ack pages are needed.
     """
     req_base = [
         "logstream",
@@ -408,23 +446,30 @@ def inbox_lists(fetch, agent: str) -> tuple[list[dict], list[dict]]:
         agent,
     ]
     ack_base = ACK_LIST_ARGV
-    cutoff: dict[str, str | None] = {"at": None}
+    cutoff: dict[str, object] = {"at": None, "empty": False}
     ready = threading.Event()
 
     def fetch_requests() -> list[dict]:
         rows = list_all(fetch, req_base)
-        cutoff["at"] = oldest_created_at(rows)
+        if not rows:
+            cutoff["empty"] = True
+        else:
+            cutoff["at"] = oldest_created_at(rows)
         ready.set()
         return rows
 
     def ack_is_older(event: dict) -> bool:
         if not ready.is_set():
             return False
-        stamp = event.get("created_at")
+        if cutoff["empty"]:
+            return True
         at = cutoff["at"]
-        if at is None or not isinstance(stamp, str):
+        if not isinstance(at, datetime):
             return False
-        return stamp < at
+        dt = _parse_iso_ts(event.get("created_at"))
+        if dt is None:
+            return False
+        return dt < at
 
     def fetch_acks() -> list[dict]:
         return list_all(fetch, ack_base, older_than=ack_is_older)
@@ -475,25 +520,37 @@ def _load_config(path: Path) -> dict:
     if isinstance(data.get("launchers"), dict):
         merged = dict(DEFAULT_LAUNCHERS)
         for key, value in data["launchers"].items():
-            if isinstance(key, str) and isinstance(value, list) and all(isinstance(p, str) for p in value):
+            if (
+                isinstance(key, str)
+                and key
+                and isinstance(value, list)
+                and value
+                and all(isinstance(p, str) for p in value)
+                and value[0].strip()
+            ):
                 merged[key] = value
         cfg["launchers"] = merged
     if isinstance(data.get("wake_types"), list):
         cfg["wake_types"] = [t for t in data["wake_types"] if isinstance(t, str)]
-    if isinstance(data.get("child_timeout"), int) and data["child_timeout"] > 0:
-        cfg["child_timeout"] = data["child_timeout"]
-    if isinstance(data.get("hold_limit"), int) and data["hold_limit"] >= 0:
-        cfg["hold_limit"] = data["hold_limit"]
+    timeout = data.get("child_timeout")
+    if not isinstance(timeout, bool) and isinstance(timeout, int) and timeout > 0:
+        cfg["child_timeout"] = timeout
+    hlimit = data.get("hold_limit")
+    if not isinstance(hlimit, bool) and isinstance(hlimit, int) and hlimit >= 0:
+        cfg["hold_limit"] = hlimit
     return cfg
 
 
+_PLACEHOLDER_RE = re.compile(r"\{(?:repo|prompt_file|prompt_text)\}")
+
+
 def _render_argv(template: list[str], repo: Path, prompt_file: Path, prompt_text: str) -> list[str]:
-    return [
-        piece.replace("{repo}", str(repo))
-        .replace("{prompt_file}", str(prompt_file))
-        .replace("{prompt_text}", prompt_text)
-        for piece in template
-    ]
+    values = {
+        "{repo}": str(repo),
+        "{prompt_file}": str(prompt_file),
+        "{prompt_text}": prompt_text,
+    }
+    return [_PLACEHOLDER_RE.sub(lambda m: values[m.group(0)], piece) for piece in template]
 
 
 def project_slug(value: str) -> str:
@@ -574,8 +631,8 @@ def launcher_argv(
 ) -> list[str] | None:
     """Argv before resolving .ps1 wrappers. None means no configured launcher matches."""
     launchers = launchers if launchers is not None else DEFAULT_LAUNCHERS
-    for suffix, template in launchers.items():
-        if agent.endswith(suffix):
+    for suffix, template in sorted(launchers.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if suffix and agent.endswith(suffix):
             return _render_argv(template, repo, prompt_file, prompt_text)
     return None
 
@@ -608,14 +665,30 @@ def _command(name: str) -> list[str]:
     return [found]
 
 
+_WIN_RESERVED = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+_LOG_LOCK = threading.Lock()
+
+
 def safe_name(value: str) -> str:
     """One file name under a directory we own: no separators, no traversal.
 
     Used for every name this script builds from log data or an identity, so
-    an event id cannot write outside the log dir.
+    an event id cannot write outside the log dir or hit Windows reserved names.
     """
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._")
-    return cleaned or "event"
+    if not cleaned:
+        return "event"
+    head = cleaned.split(".", 1)[0].lower()
+    if head in _WIN_RESERVED:
+        cleaned = "evt_" + cleaned
+    if len(cleaned) > 100:
+        digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:12]
+        cleaned = f"{cleaned[:80]}_{digest}"
+    return cleaned
 
 
 def _utc_stamp() -> str:
@@ -625,10 +698,11 @@ def _utc_stamp() -> str:
 def _watch_line(log_dir: Path, record: dict) -> None:
     record["ts"] = _utc_stamp()
     line = json.dumps(record)
-    print(line, flush=True)
-    log_dir.mkdir(parents=True, exist_ok=True)
-    with (log_dir / "watch.log").open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
+    with _LOG_LOCK:
+        print(line, flush=True)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "watch.log").open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
 
 
 def _load_skips(path: Path) -> dict[str, dict]:
@@ -655,18 +729,35 @@ def _load_skips(path: Path) -> dict[str, dict]:
 
 
 def _save_skips(path: Path, skipped: dict[str, dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(skipped, indent=2, sort_keys=True), encoding="utf-8")
+    _save_json(path, skipped, indent=2, sort_keys=True)
 
 
 INTERRUPT_RC = 130
 
 
-def _save_json(path: Path, payload: object) -> None:
+def _save_json(
+    path: Path,
+    payload: object,
+    indent: int | None = None,
+    sort_keys: bool = False,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload), encoding="utf-8")
-    os.replace(temporary, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=indent, sort_keys=sort_keys)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _pending_path(skip_path: Path) -> Path:
+    stem = skip_path.stem
+    if stem.endswith(".skip"):
+        stem = stem[: -len(".skip")]
+    return skip_path.with_name(stem + ".pending.json")
 
 
 def load_pending(path: Path) -> list[dict] | None:
@@ -733,6 +824,8 @@ def _call_mempalace(argv: list[str]) -> dict:
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:
+    if not args.agent.strip() or args.limit < 0:
+        return _emit({"ok": False, "reason": "bad_args"}, 2)
     try:
         request_rows, ack_rows = inbox_lists(_call_mempalace, args.agent)
     except RuntimeError as exc:
@@ -748,6 +841,8 @@ def cmd_inbox(args: argparse.Namespace) -> int:
 
 
 def cmd_reply(args: argparse.Namespace) -> int:
+    if not args.agent.strip() or not args.event.strip() or not args.body.strip():
+        return _emit({"ok": False, "reason": "bad_args"}, 2)
     try:
         listed = list_all(
             _call_mempalace,
@@ -765,18 +860,22 @@ def cmd_reply(args: argparse.Namespace) -> int:
     if request is None:
         return _emit({"ok": False, "reason": "request_not_found", "event": args.event}, 1)
     try:
-        argv = reply_append_argv(request, args.agent, args.body, args.status)
+        dry_argv = reply_append_argv(request, args.agent, args.body, args.status)
     except ValueError:
         return _emit({"ok": False, "reason": "bad_request", "event": args.event}, 2)
     if args.dry_run:
-        return _emit({"ok": True, "dry_run": True, "argv": argv, "ack_status": "applied"}, 0)
-    try:
-        reply = _call_mempalace(argv)
-    except RuntimeError as exc:
-        reason = str(exc)
-        if reason == "mempalace_missing":
-            return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
-        return _emit({"ok": False, "reason": "mempalace_failed", "detail": reason}, 1)
+        return _emit({"ok": True, "dry_run": True, "argv": dry_argv, "ack_status": "applied"}, 0)
+    with tempfile.TemporaryDirectory(prefix="agent-handoff-") as td:
+        body_file = Path(td) / "body.txt"
+        body_file.write_text(args.body, encoding="utf-8")
+        argv = reply_append_argv(request, args.agent, args.body, args.status, body_file=body_file)
+        try:
+            reply = _call_mempalace(argv)
+        except RuntimeError as exc:
+            reason = str(exc)
+            if reason == "mempalace_missing":
+                return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
+            return _emit({"ok": False, "reason": "mempalace_failed", "detail": reason}, 1)
     reply_id = reply.get("id")
     if not isinstance(reply_id, str) or not reply_id:
         return _emit({"ok": False, "reason": "reply_missing_id", "reply": reply}, 1)
@@ -806,6 +905,8 @@ def cmd_reply(args: argparse.Namespace) -> int:
 
 
 def cmd_ack(args: argparse.Namespace) -> int:
+    if not args.agent.strip() or not args.event.strip():
+        return _emit({"ok": False, "reason": "bad_args"}, 2)
     argv = [
         "logstream",
         "ack",
@@ -926,8 +1027,24 @@ def hold_event(
     return pending, False
 
 
+def _stop_proc(proc: subprocess.Popen[str] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def cmd_watch(args: argparse.Namespace) -> int:
     """Block on the logstream and start one agent for each new request or reply."""
+    if not args.agent.strip():
+        return _emit({"ok": False, "reason": "bad_args"}, 2)
     exe = _mempalace()
     if not exe and not args.dry_run:
         return _emit({"ok": False, "reason": "mempalace_missing"}, 4)
@@ -943,24 +1060,26 @@ def cmd_watch(args: argparse.Namespace) -> int:
     child_timeout = getattr(args, "child_timeout", None)
     if child_timeout is None:
         child_timeout = cfg["child_timeout"]
+    elif child_timeout <= 0:
+        return _emit({"ok": False, "reason": "bad_args", "child_timeout": child_timeout}, 2)
     hold_limit = getattr(args, "hold_limit", None)
     if hold_limit is None:
         hold_limit = cfg["hold_limit"]
+    elif hold_limit < 0:
+        return _emit({"ok": False, "reason": "bad_args", "hold_limit": hold_limit}, 2)
     skipped = _load_skips(skip_path)
-    _watch_line(
-        log_dir,
-        {
-            "watch": args.agent,
-            "action": "up",
-            "workspace": str(workspace),
-            "dry_run": bool(args.dry_run),
-            "skipped": len(skipped),
-            "config": str(config_path),
-            "launchers": sorted(launchers),
-            "wake_types": sorted(wake_types),
-        },
-    )
+    up_record = {
+        "watch": args.agent,
+        "action": "up",
+        "workspace": str(workspace),
+        "dry_run": bool(args.dry_run),
+        "skipped": len(skipped),
+        "config": str(config_path),
+        "launchers": sorted(launchers),
+        "wake_types": sorted(wake_types),
+    }
     if args.dry_run:
+        _watch_line(log_dir, up_record)
         return _emit({"ok": True, "dry_run": True, "watch": args.agent}, 0)
 
     # One watch per identity: the palace cursor and the pending file are both
@@ -970,12 +1089,22 @@ def cmd_watch(args: argparse.Namespace) -> int:
         _watch_line(log_dir, {"watch": args.agent, "action": "watch_locked"})
         return _emit({"ok": False, "reason": "watch_locked", "agent": args.agent}, 1)
 
-    pending_path = skip_path.with_name(skip_path.stem + ".pending.json")
-    loaded = load_pending(pending_path)
-    if loaded is None:
-        lock_handle.close()
-        return _emit({"ok": False, "reason": "pending_unreadable"}, 1)
+    pending_path = _pending_path(skip_path)
+    legacy_pending = skip_path.with_name(skip_path.stem + ".pending.json")
+    if not pending_path.exists() and legacy_pending != pending_path and legacy_pending.exists():
+        loaded = load_pending(legacy_pending)
+        if loaded is None:
+            lock_handle.close()
+            return _emit({"ok": False, "reason": "pending_unreadable"}, 1)
+        _save_json(pending_path, loaded)
+        legacy_pending.unlink(missing_ok=True)
+    else:
+        loaded = load_pending(pending_path)
+        if loaded is None:
+            lock_handle.close()
+            return _emit({"ok": False, "reason": "pending_unreadable"}, 1)
     pending = loaded
+    _watch_line(log_dir, up_record)
     lock = threading.Lock()
     child: subprocess.Popen[str] | None = None
     listener: subprocess.Popen[str] | None = None
@@ -1045,8 +1174,15 @@ def cmd_watch(args: argparse.Namespace) -> int:
         prompt = wake_prompt(event, args.agent, plan["repo"])
         stem = safe_name(eid)
         prompt_path = log_dir / f"{stem}.prompt.txt"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        prompt_path.write_text(prompt, encoding="utf-8")
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            prompt_path.write_text(prompt, encoding="utf-8")
+        except OSError as exc:
+            _watch_line(
+                log_dir,
+                {"watch": args.agent, "action": "prompt_write_failed", "event": eid, "detail": str(exc)[:300]},
+            )
+            return _do_hold(eid)
         argv = launcher_argv(args.agent, Path(plan["repo"]), prompt_path, prompt, launchers)
         assert argv is not None
         if event.get("type") == "task.request":
@@ -1059,7 +1195,14 @@ def cmd_watch(args: argparse.Namespace) -> int:
             ):
                 return _do_hold(eid)
         child_log = log_dir / f"{stem}.child.log"
-        child_handle = child_log.open("w", encoding="utf-8")
+        try:
+            child_handle = child_log.open("w", encoding="utf-8")
+        except OSError as exc:
+            _watch_line(
+                log_dir,
+                {"watch": args.agent, "action": "child_log_failed", "event": eid, "detail": str(exc)[:300]},
+            )
+            return _do_hold(eid)
         try:
             started = subprocess.Popen(
                 _spawn_from(argv),
@@ -1096,6 +1239,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
             )
             return "done", drop
 
+        child = started
+
         def finish(proc: subprocess.Popen[str] = started, handle=child_handle, event_id: str = eid) -> None:
             nonlocal child
             child = proc
@@ -1103,19 +1248,22 @@ def cmd_watch(args: argparse.Namespace) -> int:
             child = None
             forget(event_id)
 
-        _watch_line(
-            log_dir,
-            {
-                "watch": args.agent,
-                "action": "launch",
-                "event": eid,
-                "type": plan.get("type"),
-                "pid": started.pid,
-                "repo": plan["repo"],
-                "child_log": str(child_log),
-            },
-        )
-        child = started
+        try:
+            _watch_line(
+                log_dir,
+                {
+                    "watch": args.agent,
+                    "action": "launch",
+                    "event": eid,
+                    "type": plan.get("type"),
+                    "pid": started.pid,
+                    "repo": plan["repo"],
+                    "child_log": str(child_log),
+                },
+            )
+        except BaseException:
+            child_handle.close()
+            raise
         return "done", finish
 
     # The pending replay runs inside the same guard as the listener loop: an
@@ -1130,33 +1278,46 @@ def cmd_watch(args: argparse.Namespace) -> int:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
-        listener = subprocess.Popen(
-            [exe, "logstream", "watch", "--agent", args.agent, "--follow", "--json"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-        )
+        try:
+            listener = subprocess.Popen(
+                [*_command(exe), "logstream", "watch", "--agent", args.agent, "--follow", "--json"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+            )
+        except OSError as exc:
+            rc = 4 if isinstance(exc, FileNotFoundError) else 1
+            reason = "mempalace_missing" if rc == 4 else "mempalace_failed"
+            return _emit({"ok": False, "reason": reason, "detail": str(exc)[:300]}, rc)
         events: queue.Queue[dict | None] = queue.Queue()
 
         def _read_stdout() -> None:
             assert listener is not None and listener.stdout is not None
-            for line in listener.stdout:
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    payload = json.loads(text)
-                except json.JSONDecodeError:
-                    _watch_line(log_dir, {"watch": args.agent, "action": "bad_json"})
-                    continue
-                for event in payload.get("events") or []:
-                    if isinstance(event, dict) and event.get("type") in wake_types:
-                        remember(event)
-                        events.put(event)
-            events.put(None)
+            try:
+                for line in listener.stdout:
+                    text = line.strip()
+                    if not text:
+                        continue
+                    try:
+                        payload = json.loads(text)
+                    except json.JSONDecodeError:
+                        _watch_line(log_dir, {"watch": args.agent, "action": "bad_json"})
+                        continue
+                    if not isinstance(payload, dict):
+                        _watch_line(log_dir, {"watch": args.agent, "action": "bad_json"})
+                        continue
+                    raw_events = payload.get("events")
+                    if not isinstance(raw_events, list):
+                        continue
+                    for event in raw_events:
+                        if isinstance(event, dict) and event.get("type") in wake_types:
+                            remember(event)
+                            events.put(event)
+            finally:
+                events.put(None)
 
         def _read_stderr() -> None:
             assert listener is not None and listener.stderr is not None
@@ -1170,7 +1331,13 @@ def cmd_watch(args: argparse.Namespace) -> int:
         while True:
             event = events.get()
             if event is None:
-                _watch_line(log_dir, {"watch": args.agent, "action": "watch_exit", "rc": listener.poll()})
+                rc_val = listener.poll()
+                if rc_val is None:
+                    try:
+                        rc_val = listener.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        rc_val = None
+                _watch_line(log_dir, {"watch": args.agent, "action": "watch_exit", "rc": rc_val})
                 return _emit({"ok": False, "reason": "watch_exit"}, 1)
             if run_serial([event], step) == "hold":
                 return _emit({"ok": False, "reason": "held", "event": event.get("id")}, 1)
@@ -1178,10 +1345,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         _watch_line(log_dir, {"watch": args.agent, "action": "stopped"})
         return INTERRUPT_RC
     finally:
-        if child is not None and child.poll() is None:
-            child.terminate()
-        if listener is not None and listener.poll() is None:
-            listener.terminate()
+        _stop_proc(child)
+        _stop_proc(listener)
         lock_handle.close()
 
 
@@ -1463,7 +1628,7 @@ def selftest() -> int:
         repo = Path(tmp) / "demo"
         repo.mkdir()
         env = {
-            **dict(**{k: v for k, v in __import__("os").environ.items()}),
+            **os.environ,
             "GIT_AUTHOR_NAME": "fleet",
             "GIT_AUTHOR_EMAIL": "fleet",
             "GIT_COMMITTER_NAME": "fleet",
@@ -1770,9 +1935,13 @@ def selftest() -> int:
 
         module._mempalace = lambda: "mempalace"
         module._call_mempalace = lambda argv: {"events": []}
+        real_run_serial = module.run_serial
         module.run_serial = _interrupt
-        with contextlib.redirect_stdout(io.StringIO()):
-            interrupted = module.cmd_watch(interrupt_args)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                interrupted = module.cmd_watch(interrupt_args)
+        finally:
+            module.run_serial = real_run_serial
         if interrupted != INTERRUPT_RC:
             return _emit({"ok": False, "selftest": "replay_interrupt", "rc": interrupted}, 1)
 
@@ -1876,6 +2045,136 @@ def selftest() -> int:
         if "evt_h" not in module._load_skips(hold_skip):
             return _emit({"ok": False, "selftest": "hold_skipped"}, 1)
 
+    # Preamble containing '{' before JSON object must still parse.
+    if _parse_json('[warn] {default}\n{"ok": true}') != {"ok": True}:
+        return _emit({"ok": False, "selftest": "parse_json_preamble"}, 1)
+
+    # safe_name guards Windows reserved device names and caps length.
+    if safe_name("NUL") == "NUL" or safe_name("con.txt").lower().startswith("con."):
+        return _emit({"ok": False, "selftest": "safe_name_reserved"}, 1)
+    if len(safe_name("a" * 300)) > 100:
+        return _emit({"ok": False, "selftest": "safe_name_length"}, 1)
+
+    # _pending_path strips .skip so <agent>.skip.json -> <agent>.pending.json.
+    if _pending_path(Path("/tmp/windows-cursor.skip.json")).name != "windows-cursor.pending.json":
+        return _emit({"ok": False, "selftest": "pending_path_name"}, 1)
+
+    # _load_config rejects bools for int fields and empty launcher entries.
+    with tempfile.TemporaryDirectory() as bad_cfg_root:
+        bad_cfg = Path(bad_cfg_root) / "config.json"
+        bad_cfg.write_text(
+            json.dumps(
+                {
+                    "child_timeout": True,
+                    "hold_limit": False,
+                    "launchers": {"-empty": [], "": ["echo"], "-blank": [""]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded_bad = _load_config(bad_cfg)
+        if (
+            loaded_bad["child_timeout"] != DEFAULT_CONFIG["child_timeout"]
+            or loaded_bad["hold_limit"] != DEFAULT_CONFIG["hold_limit"]
+            or "-empty" in loaded_bad["launchers"]
+            or "" in loaded_bad["launchers"]
+            or "-blank" in loaded_bad["launchers"]
+        ):
+            return _emit({"ok": False, "selftest": "config_validation"}, 1)
+
+    # inbox_lists with zero requests stops paging acks, and timestamp comparison
+    # handles fractional seconds vs 'Z' correctly.
+    ack_calls_empty = 0
+
+    def _empty_reqs(argv: list[str]) -> dict:
+        nonlocal ack_calls_empty
+        if "task.request" in argv:
+            return {"events": []}
+        ack_calls_empty += 1
+        if ack_calls_empty == 1:
+            return {"events": [{"id": f"a{i}", "created_at": "2026-12-08T00:00:00Z"} for i in range(500)]}
+        return {"events": [{"id": "a_old", "created_at": "2025-01-01T00:00:00Z"}]}
+
+    inbox_lists(_empty_reqs, "windows-cursor")
+    if ack_calls_empty > 1:
+        return _emit({"ok": False, "selftest": "inbox_empty_stops_acks", "calls": ack_calls_empty}, 1)
+    if oldest_created_at([{"created_at": "2026-12-08T00:00:00Z"}, {"created_at": "2026-12-08T00:00:00.500Z"}]) != _parse_iso_ts("2026-12-08T00:00:00Z"):
+        return _emit({"ok": False, "selftest": "iso_ts_order"}, 1)
+
+    # A locked watch must not log "action": "up" before failing with watch_locked.
+    with tempfile.TemporaryDirectory() as locked_root:
+        root = Path(locked_root)
+        (root / "workspace").mkdir()
+        skip_f = root / "watch" / "windows-cursor.skip.json"
+        held_lock = module._hold_lock(skip_f.with_name("windows-cursor.lock"))
+        assert held_lock is not None
+        try:
+            locked_args = argparse.Namespace(
+                agent="windows-cursor",
+                workspace=str(root / "workspace"),
+                log_dir=str(root / "logs"),
+                skip_file=str(skip_f),
+                config=str(root / "watch" / "config.json"),
+                child_timeout=60,
+                hold_limit=3,
+                dry_run=False,
+            )
+            module._mempalace = lambda: "mempalace"
+            with contextlib.redirect_stdout(io.StringIO()):
+                locked_rc = module.cmd_watch(locked_args)
+            log_text = (root / "logs" / "watch.log").read_text(encoding="utf-8")
+            if locked_rc != 1 or '"action": "up"' in log_text or '"action": "watch_locked"' not in log_text:
+                return _emit({"ok": False, "selftest": "locked_no_up"}, 1)
+        finally:
+            held_lock.close()
+
+    # Non-dict JSON lines from the listener must log bad_json and exit cleanly
+    # instead of crashing the reader thread and deadlocking events.get().
+    with tempfile.TemporaryDirectory() as nondict_root:
+        root = Path(nondict_root)
+        (root / "workspace").mkdir()
+        nondict_args = argparse.Namespace(
+            agent="windows-cursor",
+            workspace=str(root / "workspace"),
+            log_dir=str(root / "logs"),
+            skip_file=str(root / "watch" / "agent.skip.json"),
+            config=str(root / "watch" / "config.json"),
+            child_timeout=60,
+            hold_limit=3,
+            dry_run=False,
+        )
+        module._mempalace = lambda: "mempalace"
+        module._call_mempalace = lambda argv: {"events": []}
+        _reset_fake(["[]\n", "123\n"])
+        real_popen = subprocess.Popen
+        subprocess.Popen = _FakePopen
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                nondict_rc = module.cmd_watch(nondict_args)
+        finally:
+            subprocess.Popen = real_popen
+        log_text = (root / "logs" / "watch.log").read_text(encoding="utf-8")
+        if nondict_rc != 1 or '"action": "bad_json"' not in log_text:
+            return _emit({"ok": False, "selftest": "nondict_json_safe"}, 1)
+
+    # cmd_reply uses --body-file on real execution (avoids Windows 8191-char cap).
+    reply_seen: list[list[str]] = []
+
+    def _capture_reply(argv: list[str]) -> dict:
+        reply_seen.append(argv)
+        if "list" in argv:
+            return {"events": [request_row]}
+        if "append" in argv:
+            return {"id": "reply_file_1"}
+        return {"id": "ack_file_1"}
+
+    module._call_mempalace = _capture_reply
+    with contextlib.redirect_stdout(io.StringIO()):
+        reply_rc = module.cmd_reply(reply_args)
+    append_argv = next((a for a in reply_seen if "append" in a), [])
+    if reply_rc != 0 or "--body-file" not in append_argv:
+        return _emit({"ok": False, "selftest": "reply_body_file", "rc": reply_rc, "argv": append_argv}, 1)
+
     return _emit({"ok": True, "selftest": "passed"}, 0)
 
 
@@ -1905,10 +2204,13 @@ def cmd_install_check(args: argparse.Namespace) -> int:
     missing = []
     mismatched = []
     for name in INSTALL_FILES:
+        source = repo_bin / name
+        if not source.exists():
+            return _emit({"ok": False, "reason": "repo_file_missing", "file": name}, 4)
         target = installed / name
         if not target.exists():
             missing.append(name)
-        elif _sha256(repo_bin / name) != _sha256(target):
+        elif _sha256(source) != _sha256(target):
             mismatched.append(name)
     if missing or mismatched:
         return _emit(

@@ -27,6 +27,7 @@ def _portable(resolved: Path) -> str:
         return "/".join(parts[i:])
     home = Path.home().resolve()
     try:
-        return "~/" + resolved.relative_to(home).as_posix()
+        rel = resolved.relative_to(home)
+        return "~" if rel == Path(".") else "~/" + rel.as_posix()
     except ValueError:
         return resolved.as_posix()

@@ -20,6 +20,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-08 — an external patch on the public repo: verify premises, then trust the tests
+- host: windows
+- agent: windows-opencode
+- what happened: Gemini reviewed the public repo at 7dd2135 (8 hard findings + 6 spec findings) and shipped a patch claiming self-tested fixes. Before applying, every factual premise was checked against our source and the palace: `_connect` really sat outside the try, `_read_stdout` really had no dict guard, `add` really let a foreign agent hijack a kept unmerged branch, and the palace `append` really takes `--body-file` (cli/parser.py, plus the live CLI help) — the one contract the fake-driven selftests cannot prove. The patch applied clean, all gates passed, and a 10-case mutation harness showed every pin red without its fix (the reader-thread fix deadlocks to a timeout when reverted). The live watch dir also held `windows-grok.skip.pending.json`, proving the pending-name bug in the wild; the new code migrates it once.
+- what we learned: a patch that claims tests can still be wrong about the palace contract — the only assumption the fakes cannot check was exactly the one to verify from source first. And "up" logged before the identity lock mattered because our own docs define done-by-log-line; a second, failing watch would have looked healthy.
+- what to do next time: for any external patch, verify each premise (repo source + palace source + live CLI) before `git apply`; then gates, then a mutation harness on the new pins; only then sync the install set. The repo being public is what bought this review round — keep the privacy gates green so it stays that way.
+
 ## 2026-12-08 — first full cross-harness round: the live loop found what the fakes could not
 - host: windows
 - agent: windows-opencode
