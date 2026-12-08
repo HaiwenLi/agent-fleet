@@ -55,7 +55,9 @@ macOS / Linux:
 for n in agent-lease.py agent-worktree.py agent-handoff.py fleet_common.py; do cmp -s "./bin/$n" "$HOME/.agents/bin/$n" && echo "$n: identical" || echo "$n: DIFFER"; done
 ```
 
-Done when all four report identical (True).
+Done when all four report identical (True). The same check is built into the handoff
+script: `python bin/agent-handoff.py install-check` (from inside the clone)
+compares all four installed hashes to the repo bin and exits 1 on a mismatch.
 
 After a `git pull` that changes `bin/`, copy the four files again, re-run the selftests, and re-verify the hashes.
 
@@ -166,6 +168,29 @@ Until that paste (or a logstream `task.request` to Cursor), Cursor does not clai
 | `agent-dispatch` spend state | Pointer that spend rails exist |
 
 After install, the next machine still has an empty palace. Pull lessons from git; do not expect the other computer's drawers to be here until LAN hub exists.
+
+## 9. Watch operations
+
+One watch per identity stays running (daily loop step 5). It owns files under
+`~/.mempalace/watch/` (or wherever `--log-dir` / `--skip-file` point):
+
+| File | Purpose |
+| --- | --- |
+| `<agent>.skip.json` | Event ids this watch will not deliver again, as `{id: {reason, at}}` |
+| `<agent>.pending.json` | Events owed but not yet delivered; written before handling, removed after |
+| `<agent>.lock` | Advisory lock; a second watch for the same identity exits 1 `watch_locked` |
+| `logs/watch.log` | One JSON line per action (`up`, `launch`, `child_exit`, `held`, `give_up`, …) |
+| `logs/<stem>.prompt.txt` | The prompt the woken agent reads |
+| `logs/<stem>.child.log` | The woken agent's stdout and stderr |
+
+Exit codes: 1 `held` (a delivery failed; the event stays pending and the watch
+exits so the next start retries), 1 `watch_locked` (another watch owns this
+identity), 130 interrupt (Ctrl-C stops the child it started).
+
+A held event is retried on each start. After `--hold-limit` (default 3) holds it
+is moved to the skip file and dropped, which breaks a boot loop against a
+persistently failing palace. `--child-timeout` (default 3600 s) kills a child
+that overruns and leaves its request open (claimed) for inspection.
 
 ## If stuck
 

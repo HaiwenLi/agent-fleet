@@ -38,7 +38,7 @@ SLUG = re.compile(r"[^a-z0-9-]+")
 # Portable-key logic lives once in fleet_common.py. HANDS-ON copies four
 # files side by side. Do not reimplement _resolved/_portable here.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fleet_common import _portable, _resolved
+from fleet_common import _portable, _resolved  # noqa: E402  (sibling import after sys.path)
 
 
 def _slug(topic: str) -> str | None:
@@ -110,14 +110,14 @@ def _branch(topic: str) -> str:
     return f"wt/{topic}"
 
 
-def add(repo: str, topic: str, agent: str) -> int:
-    topic = _slug(topic)
-    if not topic:
+def add(repo: str, topic: str, agent: str, slug: str | None = None) -> int:
+    topic_slug = _slug(slug) if slug else _slug(topic)
+    if not topic_slug:
         print(json.dumps({"ok": False, "reason": "empty_topic"}))
         return 2
     root = _repo_root(_resolved(repo))
-    dest = _worktree_path(root, topic)
-    branch = _branch(topic)
+    dest = _worktree_path(root, topic_slug)
+    branch = _branch(topic_slug)
     if dest.exists():
         print(
             json.dumps(
@@ -138,7 +138,7 @@ def add(repo: str, topic: str, agent: str) -> int:
         _git(root, ["worktree", "add", str(dest), branch])
     else:
         _git(root, ["worktree", "add", "-b", branch, str(dest)])
-    marker = _owner_marker(root, topic)
+    marker = _owner_marker(root, topic_slug)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(agent + "\n", encoding="utf-8")
     print(
@@ -149,12 +149,36 @@ def add(repo: str, topic: str, agent: str) -> int:
                 "branch": branch,
                 "repo": _portable(root),
                 "agent": agent,
-                "topic": topic,
+                "topic": topic_slug,
             },
             ensure_ascii=False,
         )
     )
     return 0
+
+
+def _read_owner(root: Path, current: dict) -> str | None:
+    """Owner marker key from the branch wt/<topic>, falling back to the dir name.
+
+    The branch is authoritative: a manually created or renamed tree keeps its
+    branch, so the dir name can lie. A marker that is missing or unreadable
+    is reported as no owner rather than crashing the whole list.
+    """
+    branch = current.get("branch") or ""
+    if branch.startswith("wt/"):
+        topic = branch[len("wt/") :]
+    else:
+        raw = current.get("_raw")
+        topic = raw.name if isinstance(raw, Path) else ""
+    if not topic:
+        return None
+    marker = _owner_marker(root, topic)
+    try:
+        if marker.exists():
+            return marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return None
 
 
 def list_trees(repo: str) -> int:
@@ -175,25 +199,25 @@ def list_trees(repo: str) -> int:
             current["head"] = line.split(" ", 1)[1]
         elif line == "":
             if current:
-                marker = _owner_marker(root, current["_raw"].name)
-                if marker.exists():
-                    current["owner"] = marker.read_text(encoding="utf-8").strip()
+                owner = _read_owner(root, current)
+                if owner is not None:
+                    current["owner"] = owner
                 del current["_raw"]
                 trees.append(current)
                 current = {}
     if current:
-        marker = _owner_marker(root, current["_raw"].name)
-        if marker.exists():
-            current["owner"] = marker.read_text(encoding="utf-8").strip()
+        owner = _read_owner(root, current)
+        if owner is not None:
+            current["owner"] = owner
         del current["_raw"]
         trees.append(current)
     print(json.dumps({"ok": True, "repo": _portable(root), "worktrees": trees}, ensure_ascii=False, indent=2))
     return 0
 
 
-def _dirty(worktree: Path) -> bool:
+def _dirty_files(worktree: Path) -> list[str]:
     proc = _git(worktree, ["status", "--porcelain"])
-    return bool(proc.stdout.strip())
+    return [line for line in proc.stdout.splitlines() if line.strip()]
 
 
 def _registered(root: Path, dest: Path) -> bool:
@@ -206,15 +230,15 @@ def _registered(root: Path, dest: Path) -> bool:
     return False
 
 
-def remove(repo: str, topic: str, agent: str, force: bool) -> int:
-    topic = _slug(topic)
-    if not topic:
+def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = None) -> int:
+    topic_slug = _slug(slug) if slug else _slug(topic)
+    if not topic_slug:
         print(json.dumps({"ok": False, "reason": "empty_topic"}))
         return 2
     root = _repo_root(_resolved(repo))
-    dest = _worktree_path(root, topic)
-    branch = _branch(topic)
-    marker = _owner_marker(root, topic)
+    dest = _worktree_path(root, topic_slug)
+    branch = _branch(topic_slug)
+    marker = _owner_marker(root, topic_slug)
     if marker.exists():
         holder = marker.read_text(encoding="utf-8").strip()
         if holder != agent and not force:
@@ -244,18 +268,21 @@ def remove(repo: str, topic: str, agent: str, force: bool) -> int:
         )
         return 1
     if dest.exists():
-        if not force and _dirty(dest):
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "reason": "dirty",
-                        "path": _portable(dest),
-                    },
-                    ensure_ascii=False,
+        if not force:
+            dirty = _dirty_files(dest)
+            if dirty:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "reason": "dirty",
+                            "path": _portable(dest),
+                            "dirty_files": dirty,
+                        },
+                        ensure_ascii=False,
+                    )
                 )
-            )
-            return 1
+                return 1
         args = ["worktree", "remove", str(dest)]
         if force:
             args.append("--force")
@@ -336,6 +363,14 @@ def selftest() -> int:
         rc = add(str(tmp), "中文名", "agent-a")
         if rc != 2:
             raise SystemExit(f"non-ascii topic should be empty_topic, got {rc}")
+        rc = add(str(tmp), "中文名", "agent-a", slug="review-zh")
+        if rc != 0:
+            raise SystemExit(f"slug override should add, got {rc}")
+        if not _worktree_path(tmp, "review-zh").is_dir():
+            raise SystemExit("slug override worktree dir missing")
+        rc = remove(str(tmp), "中文名", "agent-a", force=False, slug="review-zh")
+        if rc != 0:
+            raise SystemExit(f"slug override remove should work, got {rc}")
         rc = add(str(tmp), "review-p3", "agent-a")
         if rc != 0:
             raise SystemExit(f"add failed: {rc}")
@@ -389,6 +424,7 @@ def main() -> int:
     p_add.add_argument("repo")
     p_add.add_argument("topic")
     p_add.add_argument("--agent", required=True)
+    p_add.add_argument("--slug", default=None)
 
     p_list = sub.add_parser("list")
     p_list.add_argument("repo")
@@ -397,17 +433,18 @@ def main() -> int:
     p_rm.add_argument("repo")
     p_rm.add_argument("topic")
     p_rm.add_argument("--agent", required=True)
+    p_rm.add_argument("--slug", default=None)
     p_rm.add_argument("--force", action="store_true")
 
     sub.add_parser("selftest")
 
     args = ap.parse_args()
     if args.cmd == "add":
-        return add(args.repo, args.topic, args.agent)
+        return add(args.repo, args.topic, args.agent, args.slug)
     if args.cmd == "list":
         return list_trees(args.repo)
     if args.cmd == "remove":
-        return remove(args.repo, args.topic, args.agent, args.force)
+        return remove(args.repo, args.topic, args.agent, args.force, args.slug)
     if args.cmd == "selftest":
         return selftest()
     return 2

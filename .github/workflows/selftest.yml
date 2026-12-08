@@ -1,0 +1,51 @@
+name: selftest
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  selftest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Lint
+        run: |
+          python -m pip install --quiet ruff
+          ruff check bin/
+      - name: Compile
+        run: python -m py_compile bin/agent-lease.py bin/agent-worktree.py bin/agent-handoff.py bin/fleet_common.py
+      - name: Selftests
+        run: |
+          python bin/agent-lease.py selftest
+          python bin/agent-worktree.py selftest
+          python bin/agent-handoff.py selftest
+      - name: Privacy grep
+        shell: python
+        run: |
+          import re
+          import sys
+          from pathlib import Path
+
+          drive = re.compile(r"[A-Z]:\\")
+          bad = []
+          files = [Path("bin") / n for n in ("agent-lease.py", "agent-worktree.py", "agent-handoff.py", "fleet_common.py")]
+          files += [Path("PROTOCOL.md"), Path("HANDS-ON.md")]
+          for p in files:
+              if drive.search(p.read_text(encoding="utf-8")):
+                  bad.append(f"{p}: drive letter")
+          for p in Path("bin").glob("*.py"):
+              if "@" in p.read_text(encoding="utf-8"):
+                  bad.append(f"{p}: @")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+          print("privacy grep clean")

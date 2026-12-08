@@ -2,6 +2,11 @@
 
 Append-only. Newest entry at the top. One entry = one dated block.
 
+Retention: an entry whose lesson has landed as an INVARIANTS 钉 no longer needs
+to stay as prose — the 钉 is the durable form. When this file grows past ~30
+entries, fold the landed ones away (the owner's call), newest first, and pull
+before you prune so two machines do not collide on the top.
+
 Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths are `~/...`, `workspace/<repo>/...`, or repo-relative. No drive letters.
 
 ```
@@ -14,6 +19,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 ```
 
 ---
+
+## 2026-12-08 — a palace contract read once at watch start is a second copy of the palace
+- host: windows
+- agent: windows-opencode
+- what happened: A self-review of the watch, plus a read-only probe of the live palace, found two assumptions in the committed code were wrong. (1) The code claimed "the palace rejects a limit above 500", so `list_all` paged with `--before-event-id`; the palace actually accepts `--limit 501` and `--limit 5000`, and its own default page is 50 rows. (2) `acks_since` re-derived the ack cutoff with an `older_than` walk, but the palace has `--since-created-at` (at/after), which bounds the read in one argument. The same probe confirmed the watch's `--json` shape, that `--agent` is `--to-agent`/`--exclude-from-agent`, and that `task create` takes `--goal-file`/`--done-file`.
+- what we learned: The palace's actual CLI is the contract, not the docstring. A claim about a limit or an argument must be read from `--help` or a live probe before it is written down, or the code will be correct against a story instead of the tool. The same defect class as the first watch audit (a snapshot vs. a join): any constant that names the palace's behaviour is a copy that drifts.
+- what to do next time: `acks_since` passes `--since-created-at`; `list_all`'s reason to page is the 50-row default, not a 500 cap. Long bodies go through `--goal-file`/`--done-file` (and `--body-file` for append) instead of a Windows command line that stops at 8191 chars. Keep a `--help`/probe transcript next to any new palace claim.
 
 ## 2026-12-08 — horizontal audit of the watch: a snapshot taken at start is not a join
 - host: windows

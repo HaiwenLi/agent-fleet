@@ -52,7 +52,7 @@ def _parse_iso(text: str) -> datetime:
 # Portable-key logic lives once in fleet_common.py. HANDS-ON copies four
 # files side by side. Do not reimplement _portable/_resolved here.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fleet_common import _portable, _resolved
+from fleet_common import _portable, _resolved  # noqa: E402  (sibling import after sys.path)
 
 
 def _norm(path: str) -> str:
@@ -81,6 +81,9 @@ def _connect(db: Path) -> sqlite3.Connection:
 
 
 def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
+    if ttl <= 0:
+        print(json.dumps({"ok": False, "reason": "bad_ttl", "ttl": ttl}, ensure_ascii=False))
+        return 2
     path = _norm(path)
     now = _utc_now()
     expires = now + timedelta(seconds=ttl)
@@ -218,6 +221,12 @@ def selftest() -> int:
         rc = acquire(db, probe, "agent-a", "first hold", 60)
         if rc != 0:
             raise SystemExit(f"first acquire failed: {rc}")
+        rc = acquire(db, probe, "agent-a", "bad ttl", 0)
+        if rc != 2:
+            raise SystemExit(f"zero ttl should be bad args (2), got {rc}")
+        rc = acquire(db, probe, "agent-a", "bad ttl", -5)
+        if rc != 2:
+            raise SystemExit(f"negative ttl should be bad args (2), got {rc}")
         rc = acquire(db, probe, "agent-b", "should block", 60)
         if rc != 1:
             raise SystemExit(f"second acquire should block, got {rc}")

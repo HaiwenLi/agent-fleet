@@ -11,6 +11,7 @@ MemPalace MCP can still send, read, and close a task.
     python ~/.agents/bin/agent-handoff.py ack --agent windows-cursor --event <id> --status applied
     python ~/.agents/bin/agent-handoff.py watch --agent windows-cursor --workspace <projects-root>
     python ~/.agents/bin/agent-handoff.py selftest
+    python ~/.agents/bin/agent-handoff.py install-check
 
 send reads that repo's branch and HEAD. A missing origin is fine.
 inbox lists task.request events for that identity which have no terminal
@@ -18,12 +19,12 @@ ack (applied, failed, blocked, superseded). A claimed ack stays listed.
 A terminal ack closes the request when ack_of is that request, and also
 when the ack shares the request's correlation_id. The live round acks the
 task.reply, not the request, and both share one correlation.
-Lists are paged with --before-event-id. The palace caps one page at 500
-rows, and a single page would let an older terminal ack fall off so a
-finished request looked open again. The request list and the ack list
-run at the same time. Once a full ack page is older than every request
-just read, later ack pages are skipped. --limit caps how many open rows
-are printed. It does not cap the scan.
+Lists are paged with --before-event-id. The palace's own page is 50 rows,
+so a single page would let an older terminal ack fall off and a finished
+request look open again. The request list and the ack list run at the same
+time. Once a full ack page is older than every request just read, later
+ack pages are skipped. --limit caps how many open rows are printed. It
+does not cap the scan.
 watch re-reads the acks when it is about to launch, not once at start: a
 terminal ack appended while the watch was up (the normal case for an
 inbound task.reply, which reply acks at once) would otherwise be invisible
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -67,6 +69,7 @@ KEEP = (
     "body",
     "created_at",
 )
+INSTALL_FILES = ("agent-lease.py", "agent-worktree.py", "agent-handoff.py", "fleet_common.py")
 
 
 def _emit(payload: dict, code: int) -> int:
@@ -276,7 +279,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         return _emit({"ok": False, "reason": str(exc)}, 4)
     if args.project:
         project = args.project
-    argv = [
+    base = [
         "task",
         "create",
         "--json",
@@ -286,27 +289,37 @@ def cmd_send(args: argparse.Namespace) -> int:
         args.from_agent,
         "--to-agent",
         args.to_agent,
-        "--goal",
-        args.goal,
-        "--done",
-        args.done,
         "--branch",
         branch,
         "--base-commit",
         commit,
     ]
-    return _run_mempalace(argv, args.dry_run)
+    if args.dry_run:
+        # Inline goal/done so the printed argv is self-contained. A long body
+        # only risks the real Windows command line (8191 chars), which uses
+        # the file form below.
+        return _run_mempalace([*base, "--goal", args.goal, "--done", args.done], dry_run=True)
+    with tempfile.TemporaryDirectory(prefix="agent-handoff-") as td:
+        goal_file = Path(td) / "goal.txt"
+        done_file = Path(td) / "done.txt"
+        goal_file.write_text(args.goal, encoding="utf-8")
+        done_file.write_text(args.done, encoding="utf-8")
+        return _run_mempalace(
+            [*base, "--goal-file", str(goal_file), "--done-file", str(done_file)],
+            dry_run=False,
+        )
 
 
 def list_all(fetch, base: list[str], page_size: int = 500, older_than=None) -> list[dict]:
     """Every event matching base, newest first.
 
-    fetch(argv) returns one palace page. The palace rejects a limit above
-    500, so a full page is continued with --before-event-id (strictly older
-    in append order). A short page, an empty page, or a cursor that does
-    not move ends the walk. older_than(last_event) is checked only after a
-    full page: when it is true, the next page is older still and is not
-    fetched. Events already on the page stay.
+    fetch(argv) returns one palace page. The palace's own page is 50 rows,
+    so the caller passes an explicit --limit and a full page is continued
+    with --before-event-id (strictly older in append order). A short page,
+    an empty page, or a cursor that does not move ends the walk.
+    older_than(last_event) is checked only after a full page: when it is
+    true, the next page is older still and is not fetched. Events already
+    on the page stay.
     """
     if page_size < 1:
         raise ValueError("page_size")
@@ -344,19 +357,16 @@ ACK_LIST_ARGV = ["logstream", "list", "--json", "--type", "event.ack"]
 def acks_since(fetch, event: dict, page_size: int = 500) -> list[dict]:
     """The acks that can still close `event`, read now rather than at start.
 
-    An ack is appended after the event it closes, so once a full page ends
-    older than the event's created_at no later page can name it and the walk
-    stops. A row without a stamp proves nothing, so the walk continues.
+    An ack is appended after the event it closes, so the palace's
+    --since-created-at (at or after the event's stamp) bounds the walk to
+    exactly the acks that could name it. A row without a stamp cannot be
+    bounded, so the whole ack log is read.
     """
-    stamp = event.get("created_at") if isinstance(event.get("created_at"), str) else ""
-
-    def older(candidate: dict) -> bool:
-        if not stamp:
-            return False
-        other = candidate.get("created_at")
-        return isinstance(other, str) and bool(other) and other < stamp
-
-    return list_all(fetch, ACK_LIST_ARGV, page_size=page_size, older_than=older)
+    base = [*ACK_LIST_ARGV]
+    stamp = event.get("created_at")
+    if isinstance(stamp, str) and stamp:
+        base.extend(["--since-created-at", stamp])
+    return list_all(fetch, base, page_size=page_size)
 
 
 def oldest_created_at(events: list[dict]) -> str | None:
@@ -456,13 +466,14 @@ def match_repo(workspace: Path, stream: object) -> tuple[str, Path | None]:
     return "several", None
 
 
-def wake_prompt(event: dict) -> str:
+def wake_prompt(event: dict, agent: str, repo: str) -> str:
     eid = event.get("id")
     kind = event.get("type")
     lines = [
         "Fleet watch delivered this logstream event.",
         f"id: {eid}",
         f"type: {kind}",
+        f"repo: {repo}",
         f"correlation_id: {event.get('correlation_id')}",
         f"branch: {event.get('branch')}",
         f"base_commit: {event.get('base_commit')}",
@@ -471,14 +482,15 @@ def wake_prompt(event: dict) -> str:
         lines.append("The watch already claimed this request. Do not claim it again.")
         lines.append(
             "When the work is done, run: "
-            f"python ~/.agents/bin/agent-handoff.py reply --agent <you> --event {eid} --body \"...\""
+            f"python ~/.agents/bin/agent-handoff.py reply --agent {agent} --event {eid} --body \"...\""
         )
     else:
+        lines.append("This reply may already be acked by its sender; check before acting.")
         lines.append(
-            "This reply is already addressed to you. Close it with: "
-            f"python ~/.agents/bin/agent-handoff.py ack --agent <you> --event {eid} --status applied"
+            "Close it with: "
+            f"python ~/.agents/bin/agent-handoff.py ack --agent {agent} --event {eid} --status applied"
         )
-    lines.append("Do not start another watch.")
+    lines.append(f"You are {agent}. Do not start another watch.")
     lines.append("")
     lines.append(str(event.get("body") or ""))
     return "\n".join(lines) + "\n"
@@ -500,7 +512,7 @@ def launcher_argv(agent: str, repo: Path, prompt_file: Path, prompt_text: str) -
     return None
 
 
-def plan_wake(event: dict, workspace: Path, skipped: set[str]) -> dict:
+def plan_wake(event: dict, workspace: Path, skipped: dict[str, dict]) -> dict:
     eid = event.get("id") if isinstance(event.get("id"), str) else ""
     if not eid or eid in skipped or event.get("type") not in WAKE_TYPES:
         return {"action": "ignore", "event": eid}
@@ -512,11 +524,14 @@ def plan_wake(event: dict, workspace: Path, skipped: set[str]) -> dict:
 
 def _command(name: str) -> list[str]:
     found = shutil.which(name)
-    if found and found.lower().endswith(".ps1"):
+    if not found:
+        return [name]
+    lower = found.lower()
+    if lower.endswith((".cmd", ".bat")):
+        return ["cmd", "/c", found]
+    if lower.endswith(".ps1"):
         return ["powershell", "-NoProfile", "-File", found]
-    if found:
-        return [found]
-    return [name]
+    return [found]
 
 
 def safe_name(value: str) -> str:
@@ -542,21 +557,32 @@ def _watch_line(log_dir: Path, record: dict) -> None:
         handle.write(line + "\n")
 
 
-def _load_skips(path: Path) -> set[str]:
+def _load_skips(path: Path) -> dict[str, dict]:
+    """Event ids this watch will not deliver again, with why and when.
+
+    New format is a dict {id: {"reason": ..., "at": ...}}. A legacy list of
+    ids is still read so an old skip file is not dropped on upgrade.
+    """
     if not path.exists():
-        return set()
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return set()
+        return {}
+    if isinstance(data, dict):
+        return {
+            key: value
+            for key, value in data.items()
+            if isinstance(key, str) and isinstance(value, dict)
+        }
     if isinstance(data, list):
-        return {item for item in data if isinstance(item, str)}
-    return set()
+        return {item: {"reason": "legacy", "at": ""} for item in data if isinstance(item, str)}
+    return {}
 
 
-def _save_skips(path: Path, skipped: set[str]) -> None:
+def _save_skips(path: Path, skipped: dict[str, dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(sorted(skipped)), encoding="utf-8")
+    path.write_text(json.dumps(skipped, indent=2, sort_keys=True), encoding="utf-8")
 
 
 INTERRUPT_RC = 130
@@ -721,6 +747,110 @@ def cmd_ack(args: argparse.Namespace) -> int:
     return _run_mempalace(argv, args.dry_run)
 
 
+def _hold_lock(path: Path):
+    """Return an open handle holding an exclusive lock on path, else None.
+
+    The OS drops the lock when the process exits (even on a crash), so a
+    wedged watch cannot lock the identity out. The handle must stay open for
+    the life of the watch. One byte is ensured so msvcrt has something to
+    lock. None means another watch holds it.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+", encoding="utf-8")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0, io.SEEK_END)
+            if handle.tell() == 0:
+                handle.write("\n")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        handle.close()
+        return None
+
+
+def _try_ack(agent: str, argv: list[str], action: str, event: str, log_dir: Path) -> bool:
+    """Run one ack; on failure log the action and return False (caller holds)."""
+    try:
+        _call_mempalace(argv)
+        return True
+    except RuntimeError as exc:
+        _watch_line(log_dir, {"watch": agent, "action": action, "event": event, "detail": str(exc)[:300]})
+        return False
+
+
+def _wait_child(
+    proc: subprocess.Popen[str],
+    handle,
+    agent: str,
+    event_id: str,
+    log_dir: Path,
+    timeout: int | None,
+) -> None:
+    """Wait for the child, killing it after timeout. Leaves the request open.
+
+    A timed-out child is terminated, then killed, and logged as child_timeout.
+    No ack is written, so the request stays claimed and visible in inbox
+    rather than being silently closed.
+    """
+    limit = timeout if isinstance(timeout, int) and timeout > 0 else None
+    try:
+        code = proc.wait(timeout=limit)
+        _watch_line(log_dir, {"watch": agent, "action": "child_exit", "event": event_id, "rc": code})
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = proc.wait()
+        _watch_line(log_dir, {"watch": agent, "action": "child_timeout", "event": event_id, "rc": code})
+    finally:
+        handle.close()
+
+
+def hold_event(
+    path: Path,
+    pending: list[dict],
+    eid: str,
+    limit: int,
+    skip_path: Path,
+    skipped: dict[str, dict],
+    log_dir: Path,
+    agent: str,
+) -> tuple[list[dict], bool]:
+    """Count one more failed delivery of eid. Returns (pending, gave_up).
+
+    When the count exceeds limit the event is moved to the skip file (so the
+    operator can see why it was dropped) and forgotten from pending, which
+    breaks the restart loop a persistently failing palace would otherwise
+    cause. Otherwise it stays pending for the next start.
+    """
+    entry = next((item for item in pending if item.get("id") == eid), None)
+    if entry is None:
+        return pending, False
+    holds = entry.get("_holds") if isinstance(entry.get("_holds"), int) else 0
+    holds += 1
+    entry["_holds"] = holds
+    if holds > limit:
+        skipped[eid] = {"reason": "hold_limit", "at": _utc_stamp()}
+        _save_skips(skip_path, skipped)
+        pending = forget_event(path, pending, eid)
+        _watch_line(log_dir, {"watch": agent, "action": "give_up", "event": eid, "holds": holds})
+        return pending, True
+    _save_json(path, pending)
+    _watch_line(log_dir, {"watch": agent, "action": "held", "event": eid, "holds": holds})
+    return pending, False
+
+
 def cmd_watch(args: argparse.Namespace) -> int:
     """Block on the logstream and start one agent for each new request or reply."""
     exe = _mempalace()
@@ -734,14 +864,28 @@ def cmd_watch(args: argparse.Namespace) -> int:
     skipped = _load_skips(skip_path)
     _watch_line(
         log_dir,
-        {"watch": args.agent, "action": "up", "workspace": str(workspace), "dry_run": bool(args.dry_run)},
+        {
+            "watch": args.agent,
+            "action": "up",
+            "workspace": str(workspace),
+            "dry_run": bool(args.dry_run),
+            "skipped": len(skipped),
+        },
     )
     if args.dry_run:
         return _emit({"ok": True, "dry_run": True, "watch": args.agent}, 0)
 
+    # One watch per identity: the palace cursor and the pending file are both
+    # per-agent, so a second watch would deliver each event twice.
+    lock_handle = _hold_lock(skip_path.with_name(safe_name(args.agent) + ".lock"))
+    if lock_handle is None:
+        _watch_line(log_dir, {"watch": args.agent, "action": "watch_locked"})
+        return _emit({"ok": False, "reason": "watch_locked", "agent": args.agent}, 1)
+
     pending_path = skip_path.with_name(skip_path.stem + ".pending.json")
     loaded = load_pending(pending_path)
     if loaded is None:
+        lock_handle.close()
         return _emit({"ok": False, "reason": "pending_unreadable"}, 1)
     pending = loaded
     lock = threading.Lock()
@@ -758,6 +902,21 @@ def cmd_watch(args: argparse.Namespace) -> int:
         with lock:
             pending = forget_event(pending_path, pending, eid)
 
+    def _do_hold(eid: str):
+        nonlocal pending
+        with lock:
+            pending, gave_up = hold_event(
+                pending_path,
+                pending,
+                eid,
+                args.hold_limit,
+                skip_path,
+                skipped,
+                log_dir,
+                args.agent,
+            )
+        return ("done", None) if gave_up else ("hold", None)
+
     def step(event: dict):
         nonlocal child
         plan = plan_wake(event, workspace, skipped)
@@ -771,14 +930,13 @@ def cmd_watch(args: argparse.Namespace) -> int:
             return "done", drop if eid else None
         if plan["action"] == "skip":
             if eid:
-                skipped.add(eid)
+                skipped[eid] = {"reason": plan.get("reason") or "skip", "at": _utc_stamp()}
                 _save_skips(skip_path, skipped)
             _watch_line(log_dir, {"watch": args.agent, **plan})
             return "done", drop if eid else None
         if not (args.agent.endswith("-cursor") or args.agent.endswith("-opencode")):
-            if eid:
-                skipped.add(eid)
-                _save_skips(skip_path, skipped)
+            # A config error, not a routable event: drop and log only. Do not
+            # add to the skip file, or a fixed launcher would never see it.
             _watch_line(log_dir, {"watch": args.agent, "action": "unknown_agent", "event": eid})
             return "done", drop if eid else None
         # Read the acks now, not at watch start: a terminal ack appended while
@@ -792,11 +950,11 @@ def cmd_watch(args: argparse.Namespace) -> int:
                 log_dir,
                 {"watch": args.agent, "action": "ack_read_failed", "event": eid, "detail": str(exc)[:300]},
             )
-            return "hold", None
+            return _do_hold(eid)
         if finished_event(event, fresh_acks):
             _watch_line(log_dir, {"watch": args.agent, "action": "finished", "event": eid})
             return "done", drop if eid else None
-        prompt = wake_prompt(event)
+        prompt = wake_prompt(event, args.agent, plan["repo"])
         stem = safe_name(eid)
         prompt_path = log_dir / f"{stem}.prompt.txt"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -804,16 +962,14 @@ def cmd_watch(args: argparse.Namespace) -> int:
         argv = launcher_argv(args.agent, Path(plan["repo"]), prompt_path, prompt)
         assert argv is not None
         if event.get("type") == "task.request":
-            try:
-                _call_mempalace(
-                    ["logstream", "ack", "--json", "--from-agent", args.agent, "--status", "claimed", eid]
-                )
-            except RuntimeError as exc:
-                _watch_line(
-                    log_dir,
-                    {"watch": args.agent, "action": "claim_failed", "event": eid, "detail": str(exc)[:300]},
-                )
-                return "hold", None
+            if not _try_ack(
+                args.agent,
+                ["logstream", "ack", "--json", "--from-agent", args.agent, "--status", "claimed", eid],
+                "claim_failed",
+                eid,
+                log_dir,
+            ):
+                return _do_hold(eid)
         child_log = log_dir / f"{stem}.child.log"
         child_handle = child_log.open("w", encoding="utf-8")
         try:
@@ -827,32 +983,25 @@ def cmd_watch(args: argparse.Namespace) -> int:
         except OSError as exc:
             child_handle.close()
             if event.get("type") == "task.request":
-                try:
-                    _call_mempalace(
-                        [
-                            "logstream",
-                            "ack",
-                            "--json",
-                            "--from-agent",
-                            args.agent,
-                            "--status",
-                            "blocked",
-                            "--body",
-                            str(exc)[:300],
-                            eid,
-                        ]
-                    )
-                except RuntimeError as ack_exc:
-                    _watch_line(
-                        log_dir,
-                        {
-                            "watch": args.agent,
-                            "action": "blocked_failed",
-                            "event": eid,
-                            "detail": str(ack_exc)[:300],
-                        },
-                    )
-                    return "hold", None
+                if not _try_ack(
+                    args.agent,
+                    [
+                        "logstream",
+                        "ack",
+                        "--json",
+                        "--from-agent",
+                        args.agent,
+                        "--status",
+                        "blocked",
+                        "--body",
+                        str(exc)[:300],
+                        eid,
+                    ],
+                    "blocked_failed",
+                    eid,
+                    log_dir,
+                ):
+                    return _do_hold(eid)
             _watch_line(
                 log_dir,
                 {"watch": args.agent, "action": "launch_failed", "event": eid, "detail": str(exc)[:300]},
@@ -862,10 +1011,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
         def finish(proc: subprocess.Popen[str] = started, handle=child_handle, event_id: str = eid) -> None:
             nonlocal child
             child = proc
-            code = proc.wait()
-            handle.close()
+            _wait_child(proc, handle, args.agent, event_id, log_dir, args.child_timeout)
             child = None
-            _watch_line(log_dir, {"watch": args.agent, "action": "child_exit", "event": event_id, "rc": code})
             forget(event_id)
 
         _watch_line(
@@ -947,6 +1094,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
             child.terminate()
         if listener is not None and listener.poll() is None:
             listener.terminate()
+        lock_handle.close()
 
 
 def _spawn_from(argv: list[str]) -> list[str]:
@@ -1069,7 +1217,7 @@ def selftest() -> int:
             return _emit({"ok": False, "selftest": "match_none", "reason": reason}, 1)
         note = {"id": "n1", "type": "note", "stream": "project/ai_app_designer"}
         ack = {"id": "a1", "type": "event.ack", "stream": "project/ai_app_designer"}
-        if plan_wake(note, root, set())["action"] != "ignore" or plan_wake(ack, root, set())["action"] != "ignore":
+        if plan_wake(note, root, {})["action"] != "ignore" or plan_wake(ack, root, {})["action"] != "ignore":
             return _emit({"ok": False, "selftest": "wake_filter"}, 1)
         old_reply = {"id": "reply_old", "type": "task.reply", "correlation_id": "review_old"}
         old_request = {"id": "req_old", "type": "task.request", "correlation_id": "review_old"}
@@ -1092,7 +1240,7 @@ def selftest() -> int:
         if finished_event(old_request, [claimed_only]):
             return _emit({"ok": False, "selftest": "claimed_not_finished"}, 1)
         request = {"id": "r1", "type": "task.request", "stream": "project/missing"}
-        if plan_wake(request, root, set())["reason"] != "none":
+        if plan_wake(request, root, {})["reason"] != "none":
             return _emit({"ok": False, "selftest": "wake_skip"}, 1)
     cursor_argv = launcher_argv("windows-cursor", Path("repo"), Path("prompt.txt"), "hello")
     opencode_argv = launcher_argv("windows-opencode", Path("repo"), Path("prompt.txt"), "hello")
@@ -1104,8 +1252,13 @@ def selftest() -> int:
         or opencode_argv[:3] != ["opencode", "run", "--auto"]
     ):
         return _emit({"ok": False, "selftest": "launcher"}, 1)
-    prompt = wake_prompt({"id": "evt_live", "type": "task.request", "body": "pong"})
-    if "already claimed" not in prompt or "reply --agent <you> --event evt_live" not in prompt:
+    prompt = wake_prompt({"id": "evt_live", "type": "task.request", "body": "pong"}, "windows-cursor", "/repo")
+    if (
+        "already claimed" not in prompt
+        or "reply --agent windows-cursor --event evt_live" not in prompt
+        or "repo: /repo" not in prompt
+        or "You are windows-cursor" not in prompt
+    ):
         return _emit({"ok": False, "selftest": "wake_prompt"}, 1)
     with tempfile.TemporaryDirectory() as pending_root:
         pending_file = Path(pending_root) / "agent.pending.json"
@@ -1246,42 +1399,42 @@ def selftest() -> int:
 
     def _ack_pages(argv: list[str]) -> dict:
         ack_calls.append(argv)
-        if "--before-event-id" not in argv:
-            return {
-                "events": [
-                    {
-                        "id": "a_close",
-                        "type": "event.ack",
-                        "status": "applied",
-                        "created_at": "2026-12-08T00:00:03Z",
-                        "metadata": {"ack_of": "evt_live"},
-                    },
-                    {
-                        "id": "a_older",
-                        "type": "event.ack",
-                        "status": "applied",
-                        "created_at": "2026-12-07T00:00:00Z",
-                        "metadata": {"ack_of": "other"},
-                    },
-                ]
-            }
+        if "--since-created-at" not in argv:
+            return {"events": []}
         return {
             "events": [
                 {
-                    "id": "a_way_old",
+                    "id": "a_close",
                     "type": "event.ack",
                     "status": "applied",
-                    "created_at": "2026-01-01T00:00:00Z",
-                    "metadata": {"ack_of": "other"},
+                    "created_at": "2026-12-08T00:00:03Z",
+                    "metadata": {"ack_of": "evt_live"},
                 }
             ]
         }
 
     fresh = acks_since(_ack_pages, live, page_size=2)
-    if len(ack_calls) != 1:
-        return _emit({"ok": False, "selftest": "acks_since_cutoff", "calls": len(ack_calls)}, 1)
+    since_value = None
+    if ack_calls and "--since-created-at" in ack_calls[0]:
+        since_value = ack_calls[0][ack_calls[0].index("--since-created-at") + 1]
+    if since_value != "2026-12-08T00:00:00Z":
+        return _emit({"ok": False, "selftest": "acks_since_since_arg", "argv": ack_calls[0] if ack_calls else []}, 1)
     if not finished_event(live, fresh):
         return _emit({"ok": False, "selftest": "acks_since_closes"}, 1)
+
+    # No stamp cannot be bounded, so the whole ack log is read without the arg.
+    unstamped_calls: list[list[str]] = []
+
+    def _no_stamp(argv: list[str]) -> dict:
+        unstamped_calls.append(argv)
+        return {"events": []}
+
+    acks_since(_no_stamp, {"id": "x", "type": "task.reply"})
+    if not unstamped_calls or "--since-created-at" in unstamped_calls[0]:
+        return _emit(
+            {"ok": False, "selftest": "acks_since_unstamped", "argv": unstamped_calls[0] if unstamped_calls else []},
+            1,
+        )
 
     class _FakePopen:
         """Stands in for both the palace listener and a woken child.
@@ -1310,11 +1463,14 @@ def selftest() -> int:
         def poll(self) -> int:
             return 0
 
-        def wait(self) -> int:
+        def wait(self, timeout: float | None = None) -> int:
             type(self).timeline.append(("wait", self._name))
             return 0
 
         def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
             return None
 
     def _reset_fake(stream_lines: list[str] | None = None) -> None:
@@ -1358,6 +1514,8 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(skip_path),
+            child_timeout=3600,
+            hold_limit=3,
             dry_run=False,
         )
         real_popen = subprocess.Popen
@@ -1397,6 +1555,8 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(skip_path),
+            child_timeout=3600,
+            hold_limit=3,
             dry_run=False,
         )
         module._mempalace = lambda: "mempalace"
@@ -1413,6 +1573,8 @@ def selftest() -> int:
             return _emit({"ok": False, "selftest": "event_id_escapes_log_dir"}, 1)
         if not (root / "logs" / "evil.prompt.txt").exists():
             return _emit({"ok": False, "selftest": "sanitized_prompt_missing"}, 1)
+        if not (root / "logs" / "evil.child.log").exists():
+            return _emit({"ok": False, "selftest": "sanitized_child_log_missing"}, 1)
 
     # The listener side: only task.request and task.reply wake, and the second
     # event waits for the first child instead of starting a second one.
@@ -1424,6 +1586,8 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(root / "watch" / "agent.skip.json"),
+            child_timeout=3600,
+            hold_limit=3,
             dry_run=False,
         )
         wake_events = [
@@ -1473,6 +1637,8 @@ def selftest() -> int:
             workspace=str(root / "workspace"),
             log_dir=str(root / "logs"),
             skip_file=str(root / "watch" / "agent.skip.json"),
+            child_timeout=3600,
+            hold_limit=3,
             dry_run=False,
         )
 
@@ -1518,7 +1684,124 @@ def selftest() -> int:
     if missing_rc != 4:
         return _emit({"ok": False, "selftest": "reply_ack_missing_rc", "rc": missing_rc}, 1)
 
+    # One watch per identity: a second lock on the same file is refused.
+    with tempfile.TemporaryDirectory() as lock_root:
+        lock_file = Path(lock_root) / "agent.lock"
+        first = module._hold_lock(lock_file)
+        if first is None:
+            return _emit({"ok": False, "selftest": "watch_lock_acquire"}, 1)
+        second = module._hold_lock(lock_file)
+        first.close()
+        if second is not None:
+            return _emit({"ok": False, "selftest": "watch_lock_held"}, 1)
+
+    # A child that outlives its timeout is terminated and logged, not acked.
+    class _TimeoutProc:
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is not None and not self.terminated and not self.killed:
+                raise subprocess.TimeoutExpired(cmd="child", timeout=timeout)
+            return 0
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+    class _Handle:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    with tempfile.TemporaryDirectory() as timeout_root:
+        timeout_log = Path(timeout_root) / "logs"
+        proc = _TimeoutProc()
+        handle = _Handle()
+        with contextlib.redirect_stdout(io.StringIO()):
+            module._wait_child(proc, handle, "windows-cursor", "evt_x", timeout_log, 3600)
+        if not proc.terminated or not handle.closed:
+            return _emit({"ok": False, "selftest": "child_timeout"}, 1)
+        if '"action": "child_timeout"' not in (timeout_log / "watch.log").read_text(encoding="utf-8"):
+            return _emit({"ok": False, "selftest": "child_timeout_log"}, 1)
+
+    # A held event gives up after hold_limit and is moved to the skip file.
+    with tempfile.TemporaryDirectory() as hold_root:
+        hold_root_path = Path(hold_root)
+        hold_pending = hold_root_path / "p.pending.json"
+        hold_skip = hold_root_path / "s.skip.json"
+        hold_log = hold_root_path / "logs"
+        hold_list = [{"id": "evt_h", "type": "task.request"}]
+        with contextlib.redirect_stdout(io.StringIO()):
+            hold_list, gave_up = module.hold_event(
+                hold_pending, hold_list, "evt_h", 3, hold_skip, {}, hold_log, "windows-cursor"
+            )
+        if gave_up or hold_list[0].get("_holds") != 1:
+            return _emit({"ok": False, "selftest": "hold_count"}, 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3):
+                hold_list, gave_up = module.hold_event(
+                    hold_pending, hold_list, "evt_h", 3, hold_skip, {}, hold_log, "windows-cursor"
+                )
+        if not gave_up or hold_list:
+            return _emit({"ok": False, "selftest": "hold_give_up"}, 1)
+        if "evt_h" not in module._load_skips(hold_skip):
+            return _emit({"ok": False, "selftest": "hold_skipped"}, 1)
+
     return _emit({"ok": True, "selftest": "passed"}, 0)
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def cmd_install_check(args: argparse.Namespace) -> int:
+    """Compare the four installed copies to the repo bin, byte for byte.
+
+    Run from inside the clone: the repo bin is this script's own directory.
+    A selftest that prints "passed" does not prove the installed copy matches
+    this checkout (the copy can drift), so this is the machine-checkable form
+    of the hash-compare in HANDS-ON.
+    """
+    repo_bin = Path(__file__).resolve().parent
+    installed = Path(args.dir).expanduser().resolve()
+    if repo_bin == installed:
+        return _emit(
+            {
+                "ok": False,
+                "reason": "run_from_clone",
+                "hint": "run this from the repo checkout, not the installed copy",
+            },
+            2,
+        )
+    missing = []
+    mismatched = []
+    for name in INSTALL_FILES:
+        target = installed / name
+        if not target.exists():
+            missing.append(name)
+        elif _sha256(repo_bin / name) != _sha256(target):
+            mismatched.append(name)
+    if missing or mismatched:
+        return _emit(
+            {
+                "ok": False,
+                "repo": str(repo_bin),
+                "installed": str(installed),
+                "missing": missing,
+                "mismatched": mismatched,
+            },
+            1,
+        )
+    return _emit(
+        {"ok": True, "repo": str(repo_bin), "installed": str(installed), "files": list(INSTALL_FILES)},
+        0,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1557,15 +1840,21 @@ def main(argv: list[str] | None = None) -> int:
     watch.add_argument("--workspace", required=True)
     watch.add_argument("--log-dir", default=str(Path.home() / ".mempalace" / "watch" / "logs"))
     watch.add_argument("--skip-file", default="")
+    watch.add_argument("--child-timeout", type=int, default=3600)
+    watch.add_argument("--hold-limit", type=int, default=3)
     watch.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("selftest")
+    install = sub.add_parser("install-check")
+    install.add_argument("--dir", default=str(Path.home() / ".agents" / "bin"))
     args = parser.parse_args(argv)
     if args.cmd == "watch" and not args.skip_file:
         safe = safe_name(args.agent)
         args.skip_file = str(Path.home() / ".mempalace" / "watch" / f"{safe}.skip.json")
     if args.cmd == "selftest":
         return selftest()
+    if args.cmd == "install-check":
+        return cmd_install_check(args)
     if args.cmd == "send":
         return cmd_send(args)
     if args.cmd == "inbox":
