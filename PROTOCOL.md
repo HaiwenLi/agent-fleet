@@ -6,7 +6,7 @@ How agents share a machine, and how machines share this handbook.
 
 Treat these as four different objects. Mixing them is the usual failure.
 
-1. **People (harness identities).** Pattern `{host}-{harness}` where `host` is a label, not a hostname. On a Windows box that is `windows-cursor`, `windows-opencode`, `windows-kimi`, `windows-pi`. A Mac box uses `mac-cursor`, not the Windows names. One identity per harness on a host. Several sessions of the same harness are still one person.
+1. **People (harness identities).** Pattern `{host}-{harness}` where `host` is a label, not a hostname. On a Windows box that is `windows-cursor`, `windows-opencode`, `windows-grok`, `windows-kimi`, `windows-pi`. A Mac box uses `mac-cursor`, not the Windows names. One identity per harness on a host. Several sessions of the same harness are still one person.
 2. **Tasks.** A task is a `topic` plus a `correlation_id` on the logstream. Parallel work gets another topic, not another identity.
 3. **Shared brain.** Drawers, KG, diary in the canonical palace (`~/.mempalace/palace`). One writer. Hub at `http://127.0.0.1:8765/mcp`.
 4. **Tunnel.** Logstream events + artifacts for live handoff. Git (this repo) for rules and lessons that must leave the machine.
@@ -98,7 +98,7 @@ Palace and leases do not leave the machine.
 3. Commit and push the same day.
 4. On the other computer, `git pull` before following protocol.
 
-LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is not rolled out. No netdisk, no cloud palace. Until the LAN hub exists, this **private git repo** is the cross-computer copy of protocol and lessons. Agents still run on each machine.
+LAN hub (listen on the LAN, not only loopback) was approved 2026-10-27 and is not rolled out. No netdisk, no cloud palace. Until the LAN hub exists, this **public git repo** is the cross-computer copy of protocol and lessons. Agents still run on each machine.
 
 ## What is true, false, or next
 

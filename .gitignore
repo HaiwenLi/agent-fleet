@@ -7,3 +7,5 @@ Thumbs.db
 __pycache__/
 .venv/
 .codegraph/
+.ruff_cache/
+*.tmp

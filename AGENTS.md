@@ -1,6 +1,6 @@
 # agent-fleet — for agents
 
-This repo is the shared handbook. Palace memory and logstream live on the machine, not here. Agents run on the owner's computers. Harnesses: OpenCode, Cursor, Kimi, Pi. Not Claude Code. A private git remote is not a cloud brain.
+This repo is the shared handbook. Palace memory and logstream live on the machine, not here. Agents run on the owner's computers. Harnesses: OpenCode, Cursor, Grok, Kimi, Pi. Not Claude Code. A public git remote is not a cloud brain.
 
 - New machine or first session on a machine: [HANDS-ON.md](HANDS-ON.md) until the selftests pass.
 - Locked choices: [DECISIONS.md](DECISIONS.md). Do not add a layer during the test period.

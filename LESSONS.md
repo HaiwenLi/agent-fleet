@@ -20,6 +20,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-09 — gemini round 2: what the hazard table enumerates is all we see
+- host: windows
+- agent: windows-opencode
+- what happened: Gemini's second review of the public repo (at e160b1a; 10 groups ≈15 defects, every premise verified against source before applying) found what four internal passes plus the just-rewritten horizontal-review skill missed. The independent candidate ledger was written before reading its list (skill step 4): 6 hits, 9 misses, 1 unique to us (the reader silently drops a dict payload whose `events` is not a list), 1 closed by palace-source verification (`task_slug`'s 40-char cap matches `project_slug` exactly). The single cumulative patch (+738/−230) applied clean; gates re-run green on Windows (Gemini tested only Linux), `selftest --live` closed a real palace round, a `cmd /c ping` probe proved the new process-tree kill, and three mutation spot-checks went red without their fix — reverting the worktree fix made `project_facts` return the topic dir, reverting the lease guard leased the CWD: the exact original bugs.
+- what we learned: the v2 skill's hazard rows caught exactly the six findings inside the table and none outside it — enumeration is the ceiling of coverage, and the derivation gap is the corpus gap. Three new miss classes: invocation-context contracts (`git rev-parse --show-toplevel` inside a linked worktree returns the worktree root, so a `send` from a worktree published the topic dir as the project and the receiving watch skipped it forever), Windows process-tree termination (TerminateProcess kills only the wrapper PID, so a timed-out child's real process survived), and own-lesson sibling drift (`ensure_ascii` fixed in agent-handoff only — third recurrence of a fix landing at one site: owned(), `--body-file`, ensure_ascii).
+- what to do next time: independent ledger before reading any external list; when a fix lands for class K, grep every sibling site of K in the same commit; re-ask each external tool's contract from every calling context the fleet actually uses (worktree, install dir, detached HEAD); read a fix's own failure paths as new code. Full retro and skill-update inputs live in the Desktop series `~/Desktop/Gemini the code reviewed feedback/`; the skill itself stays untouched until the cross-project merge.
+
 ## 2026-12-09 — a test local named `live` shadowed the CLI flag: plain selftest fired a real round
 - host: windows
 - agent: windows-opencode

@@ -98,11 +98,15 @@ def _rollback_quietly(con: sqlite3.Connection | None) -> None:
 
 
 def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
-    if not agent.strip():
-        print(json.dumps({"ok": False, "reason": "bad_agent"}, ensure_ascii=False))
+    if not path.strip():
+        print(json.dumps({"ok": False, "reason": "bad_path"}))
+        return 2
+    agent = agent.strip()
+    if not agent:
+        print(json.dumps({"ok": False, "reason": "bad_agent"}))
         return 2
     if ttl <= 0:
-        print(json.dumps({"ok": False, "reason": "bad_ttl", "ttl": ttl}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "reason": "bad_ttl", "ttl": ttl}))
         return 2
     path = _norm(path)
     now = _utc_now()
@@ -125,8 +129,7 @@ def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
                         "expires_at": row["expires_at"],
                         "epoch": row["epoch"],
                     },
-                    ensure_ascii=False,
-                )
+                    )
             )
             return 1
         if row is None:
@@ -158,7 +161,7 @@ def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
             )
         )
         return 0
-    except (sqlite3.Error, OSError) as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         _rollback_quietly(con)
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
@@ -168,8 +171,12 @@ def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
 
 
 def release(db: Path, path: str, agent: str) -> int:
-    if not agent.strip():
-        print(json.dumps({"ok": False, "reason": "bad_agent"}, ensure_ascii=False))
+    if not path.strip():
+        print(json.dumps({"ok": False, "reason": "bad_path"}))
+        return 2
+    agent = agent.strip()
+    if not agent:
+        print(json.dumps({"ok": False, "reason": "bad_agent"}))
         return 2
     path = _norm(path)
     now = _utc_now()
@@ -184,8 +191,7 @@ def release(db: Path, path: str, agent: str) -> int:
             print(
                 json.dumps(
                     {"ok": True, "path": path, "released": False, "reason": "absent"},
-                    ensure_ascii=False,
-                )
+                    )
             )
             return 0
         if row["agent"] != agent:
@@ -198,8 +204,7 @@ def release(db: Path, path: str, agent: str) -> int:
                         "path": path,
                         "holder": row["agent"],
                     },
-                    ensure_ascii=False,
-                )
+                    )
             )
             return 1
         con.execute("DELETE FROM leases WHERE path = ?", (path,))
@@ -211,7 +216,7 @@ def release(db: Path, path: str, agent: str) -> int:
             )
         )
         return 0
-    except (sqlite3.Error, OSError) as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         _rollback_quietly(con)
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
@@ -221,11 +226,14 @@ def release(db: Path, path: str, agent: str) -> int:
 
 
 def status(db: Path, path: str | None) -> int:
+    if path is not None and not path.strip():
+        print(json.dumps({"ok": False, "reason": "bad_path"}))
+        return 2
     now = _utc_now()
     con: sqlite3.Connection | None = None
     try:
         con = _connect(db)
-        if path:
+        if path is not None:
             path = _norm(path)
             rows = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchall()
         else:
@@ -246,12 +254,11 @@ def status(db: Path, path: str | None) -> int:
         print(
             json.dumps(
                 {"ok": True, "now": _iso(now), "leases": live},
-                ensure_ascii=False,
                 indent=2,
             )
         )
         return 0
-    except (sqlite3.Error, OSError) as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
     finally:
@@ -268,6 +275,15 @@ def selftest() -> int:
     bad_db_dir = Path(tempfile.mkdtemp(prefix="agent-lease-bad-"))
     probe = str(Path(tempfile.gettempdir()) / "agent-lease-probe.txt")
     try:
+        rc = acquire(db, "   ", "agent-a", "empty path", 60)
+        if rc != 2:
+            raise SystemExit(f"empty path acquire should be bad args (2), got {rc}")
+        rc = release(db, "", "agent-a")
+        if rc != 2:
+            raise SystemExit(f"empty path release should be bad args (2), got {rc}")
+        rc = status(db, "   ")
+        if rc != 2:
+            raise SystemExit(f"whitespace path status should be bad args (2), got {rc}")
         rc = acquire(db, probe, "", "empty agent", 60)
         if rc != 2:
             raise SystemExit(f"empty agent should be bad args (2), got {rc}")
@@ -321,6 +337,22 @@ def selftest() -> int:
         rc = acquire(db, probe, "agent-a", "steal expired", 60)
         if rc != 0:
             raise SystemExit(f"steal expired failed: {rc}")
+        # Whitespace-padded agent name normalizes to the same holder.
+        rc = release(db, probe, " agent-a ")
+        if rc != 0:
+            raise SystemExit(f"padded holder release should succeed, got {rc}")
+        rc = acquire(db, probe, "agent-a", "corrupt probe", 60)
+        if rc != 0:
+            raise SystemExit(f"re-acquire before corrupt test failed: {rc}")
+        con = _connect(db)
+        con.execute("UPDATE leases SET expires_at=? WHERE path=?", ("not-a-timestamp", _norm(probe)))
+        con.close()
+        rc = status(db, probe)
+        if rc != 4:
+            raise SystemExit(f"corrupt expires_at should exit 4, got {rc}")
+        con = _connect(db)
+        con.execute("DELETE FROM leases WHERE path=?", (_norm(probe),))
+        con.close()
         # A not-yet-created path folds case on Windows: both spellings are
         # one key, so the second acquire blocks.
         if os.name == "nt":

@@ -38,7 +38,7 @@ jobs:
           drive = re.compile(r"[A-Z]:\\")
           bad = []
           files = [Path("bin") / n for n in ("agent-lease.py", "agent-worktree.py", "agent-handoff.py", "fleet_common.py")]
-          files += [Path("PROTOCOL.md"), Path("HANDS-ON.md")]
+          files += sorted(Path(".").rglob("*.md"))
           for p in files:
               if drive.search(p.read_text(encoding="utf-8")):
                   bad.append(f"{p}: drive letter")

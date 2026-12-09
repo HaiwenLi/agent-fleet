@@ -1,8 +1,8 @@
 # Hands-on — another computer
 
-Do this on every machine that will run OpenCode, Cursor, Kimi, or Pi. Done when the selftests print `"selftest": "passed"`, your identity is a `{host}-{harness}` label, and `git remote -v` shows `HaiwenLi/agent-fleet`.
+Do this on every machine that will run OpenCode, Cursor, Grok, Kimi, or Pi. Done when the selftests print `"selftest": "passed"`, your identity is a `{host}-{harness}` label, and `git remote -v` shows `HaiwenLi/agent-fleet`.
 
-This repo is the handbook. Agents and the palace stay on the machine. GitHub is a private copy, not a cloud team.
+This repo is the handbook. Agents and the palace stay on the machine. GitHub is a public copy, not a cloud team.
 
 ## 1. Clone
 
@@ -92,6 +92,7 @@ Host label is `windows` or `mac` (or `linux`), never a hostname.
 | --- | --- | --- |
 | OpenCode | `windows-opencode` | `mac-opencode` |
 | Cursor | `windows-cursor` | `mac-cursor` |
+| Grok | `windows-grok` | `mac-grok` |
 | Kimi | `windows-kimi` | `mac-kimi` |
 | Pi | `windows-pi` | `mac-pi` |
 

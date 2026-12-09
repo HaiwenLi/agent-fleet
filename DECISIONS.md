@@ -12,7 +12,7 @@ Locked in 2026-11-30. Change only by appending [LESSONS.md](LESSONS.md) and edit
 | Same checkout | `agent-lease.py` | Advisory SQLite lease, TTL 30 min, `BEGIN IMMEDIATE` |
 | Parallel / worker writes | `agent-worktree.py` | `workspace/<repo>/.worktrees/<topic>`, branch `wt/<topic>` |
 | Spend | Sibling `agent-dispatch` | Subscription default, no silent credit, no `--auto` unless asked |
-| Rules that travel | This private git repo | Protocol, lessons, problems. Not a palace |
+| Rules that travel | This public git repo | Protocol, lessons, problems. Not a palace |
 
 OpenCode owns project work. While `watch --agent <identity>` is running, a `task.request` or `task.reply` for that identity starts its agent. Paste remains the fallback when that watch is down. Identities: `{host}-{harness}` with host label `windows` / `mac` / `linux`. Flat names until the owner cuts over to `host:harness:project`.
 

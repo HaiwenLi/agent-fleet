@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -50,14 +51,23 @@ def _git(repo: Path, args: list[str], check: bool = True, extra_env: dict | None
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+    except FileNotFoundError as exc:
+        print(
+            json.dumps(
+                {"ok": False, "reason": "git_missing", "cmd": args, "stderr": str(exc)},
+                ),
+            file=sys.stderr,
+        )
+        raise SystemExit(4)
     if check and proc.returncode != 0:
         print(
             json.dumps(
@@ -67,8 +77,7 @@ def _git(repo: Path, args: list[str], check: bool = True, extra_env: dict | None
                     "cmd": args,
                     "stderr": (proc.stderr or proc.stdout).strip(),
                 },
-                ensure_ascii=False,
-            ),
+                ),
             file=sys.stderr,
         )
         raise SystemExit(4)
@@ -77,7 +86,21 @@ def _git(repo: Path, args: list[str], check: bool = True, extra_env: dict | None
 
 def _repo_root(path: Path) -> Path:
     proc = _git(path, ["rev-parse", "--show-toplevel"])
-    return Path(proc.stdout.strip()).resolve()
+    top = Path(proc.stdout.strip()).resolve()
+    # If invoked from inside a linked worktree (.worktrees/<t1>), resolve to
+    # the main worktree root so we never nest .worktrees/<t1>/.worktrees/<t2>.
+    gd_proc = _git(top, ["rev-parse", "--git-dir"], check=False)
+    cd_proc = _git(top, ["rev-parse", "--git-common-dir"], check=False)
+    if gd_proc.returncode == 0 and cd_proc.returncode == 0:
+        gd = Path(gd_proc.stdout.strip())
+        cd = Path(cd_proc.stdout.strip())
+        if not gd.is_absolute():
+            gd = (top / gd).resolve()
+        if not cd.is_absolute():
+            cd = (top / cd).resolve()
+        if gd != cd and cd.name == ".git" and cd.parent.is_dir():
+            return cd.parent.resolve()
+    return top
 
 
 def _git_common_dir(repo: Path) -> Path:
@@ -86,6 +109,22 @@ def _git_common_dir(repo: Path) -> Path:
     if not p.is_absolute():
         p = (repo / p).resolve()
     return p
+
+
+def _io_fail(exc: OSError) -> int:
+    print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
+    return 4
+
+
+def _rmtree_force(path: Path) -> None:
+    def _on_err(func, target, _exc_info):
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            raise
+
+    shutil.rmtree(path, onerror=_on_err)
 
 
 def _ensure_exclude(repo: Path) -> None:
@@ -113,8 +152,12 @@ def _branch(topic: str) -> str:
 
 
 def add(repo: str, topic: str, agent: str, slug: str | None = None) -> int:
-    if not agent.strip():
-        print(json.dumps({"ok": False, "reason": "bad_agent"}, ensure_ascii=False))
+    if not repo.strip():
+        print(json.dumps({"ok": False, "reason": "bad_repo"}))
+        return 2
+    agent = agent.strip()
+    if not agent:
+        print(json.dumps({"ok": False, "reason": "bad_agent"}))
         return 2
     topic_slug = _slug(slug) if slug else _slug(topic)
     if not topic_slug:
@@ -132,37 +175,38 @@ def add(repo: str, topic: str, agent: str, slug: str | None = None) -> int:
                     "path": _portable(dest),
                     "branch": branch,
                 },
-                ensure_ascii=False,
-            )
+                )
         )
         return 1
     marker = _owner_marker(root, topic_slug)
-    if marker.exists():
-        holder = marker.read_text(encoding="utf-8").strip()
-        if holder and holder != agent:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "reason": "not_owner",
-                        "path": _portable(dest),
-                        "branch": branch,
-                        "holder": holder,
-                    },
-                    ensure_ascii=False,
+    try:
+        if marker.exists():
+            holder = marker.read_text(encoding="utf-8").strip()
+            if holder and holder != agent:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "reason": "not_owner",
+                            "path": _portable(dest),
+                            "branch": branch,
+                            "holder": holder,
+                        }
+                    )
                 )
-            )
-            return 1
-    _ensure_exclude(root)
-    _git(root, ["worktree", "prune"])
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    exists = _git(root, ["show-ref", "--verify", f"refs/heads/{branch}"], check=False)
-    if exists.returncode == 0:
-        _git(root, ["worktree", "add", str(dest), branch])
-    else:
-        _git(root, ["worktree", "add", "-b", branch, str(dest)])
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(agent + "\n", encoding="utf-8")
+                return 1
+        _ensure_exclude(root)
+        _git(root, ["worktree", "prune"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        exists = _git(root, ["show-ref", "--verify", f"refs/heads/{branch}"], check=False)
+        if exists.returncode == 0:
+            _git(root, ["worktree", "add", str(dest), branch])
+        else:
+            _git(root, ["worktree", "add", "-b", branch, str(dest)])
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(agent + "\n", encoding="utf-8")
+    except OSError as exc:
+        return _io_fail(exc)
     print(
         json.dumps(
             {
@@ -212,6 +256,9 @@ def _finalize_tree(root: Path, current: dict) -> dict:
 
 
 def list_trees(repo: str) -> int:
+    if not repo.strip():
+        print(json.dumps({"ok": False, "reason": "bad_repo"}))
+        return 2
     root = _repo_root(_resolved(repo))
     proc = _git(root, ["worktree", "list", "--porcelain"])
     trees = []
@@ -224,7 +271,7 @@ def list_trees(repo: str) -> int:
             current = {"path": _portable(raw), "_raw": raw}
         elif line.startswith("branch "):
             ref = line.split(" ", 1)[1]
-            current["branch"] = ref.replace("refs/heads/", "")
+            current["branch"] = ref.removeprefix("refs/heads/")
         elif line.startswith("HEAD "):
             current["head"] = line.split(" ", 1)[1]
         elif line == "":
@@ -236,7 +283,6 @@ def list_trees(repo: str) -> int:
     print(
         json.dumps(
             {"ok": True, "repo": _portable(root), "worktrees": trees},
-            ensure_ascii=False,
             indent=2,
         )
     )
@@ -259,8 +305,12 @@ def _registered(root: Path, dest: Path) -> bool:
 
 
 def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = None) -> int:
-    if not agent.strip():
-        print(json.dumps({"ok": False, "reason": "bad_agent"}, ensure_ascii=False))
+    if not repo.strip():
+        print(json.dumps({"ok": False, "reason": "bad_repo"}))
+        return 2
+    agent = agent.strip()
+    if not agent:
+        print(json.dumps({"ok": False, "reason": "bad_agent"}))
         return 2
     topic_slug = _slug(slug) if slug else _slug(topic)
     if not topic_slug:
@@ -278,8 +328,11 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
         == 0
     )
 
-    if marker.exists():
-        holder = marker.read_text(encoding="utf-8").strip()
+    try:
+        holder = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+    except OSError as exc:
+        return _io_fail(exc)
+    if holder:
         if holder != agent and not force:
             print(
                 json.dumps(
@@ -288,8 +341,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                         "reason": "not_owner",
                         "path": _portable(dest),
                         "holder": holder,
-                    },
-                    ensure_ascii=False,
+                    }
                 )
             )
             return 1
@@ -297,8 +349,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
         print(
             json.dumps(
                 {"ok": True, "path": _portable(dest), "removed": False, "reason": "absent"},
-                ensure_ascii=False,
-            )
+                )
         )
         return 0
     elif not force:
@@ -310,8 +361,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                     "path": _portable(dest),
                     "hint": "tree predates ownership tracking; pass --force to remove",
                 },
-                ensure_ascii=False,
-            )
+                )
         )
         return 1
 
@@ -327,11 +377,13 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                             "path": _portable(dest),
                             "hint": "directory is not a registered git worktree; pass --force to delete",
                         },
-                        ensure_ascii=False,
-                    )
+                            )
                 )
                 return 1
-            shutil.rmtree(dest)
+            try:
+                _rmtree_force(dest)
+            except OSError as exc:
+                return _io_fail(exc)
             worktree_removed = True
         else:
             if not force:
@@ -345,8 +397,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                                 "path": _portable(dest),
                                 "dirty_files": dirty,
                             },
-                            ensure_ascii=False,
-                        )
+                                    )
                     )
                     return 1
             args = ["worktree", "remove", str(dest)]
@@ -370,13 +421,12 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
             payload = {"ok": True, "path": _portable(dest), "removed": True}
             if force:
                 payload["forced"] = True
-            print(json.dumps(payload, ensure_ascii=False))
+            print(json.dumps(payload))
         else:
             print(
                 json.dumps(
                     {"ok": True, "path": _portable(dest), "removed": False, "reason": "absent"},
-                    ensure_ascii=False,
-                )
+                    )
             )
         return 0
     if force:
@@ -390,8 +440,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                         "cmd": ["branch", "-D", branch],
                         "stderr": (proc.stderr or proc.stdout).strip(),
                     },
-                    ensure_ascii=False,
-                ),
+                    ),
                 file=sys.stderr,
             )
             return 4
@@ -405,8 +454,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                     "branch": branch,
                     "forced": True,
                 },
-                ensure_ascii=False,
-            )
+                )
         )
         return 0
     proc = _git(root, ["branch", "-d", branch], check=False)
@@ -424,8 +472,7 @@ def remove(repo: str, topic: str, agent: str, force: bool, slug: str | None = No
                     "branch": branch,
                     "hint": "worktree removed, branch kept. Merge or push it, then retry, or re-run with --force to delete.",
                 },
-                ensure_ascii=False,
-            )
+                )
         )
         return 1
     marker.unlink(missing_ok=True)
@@ -453,6 +500,9 @@ def selftest() -> int:
         if init.returncode != 0:
             subprocess.run(["git", "init", str(tmp)], check=True, capture_output=True, text=True)
         _git(tmp, ["commit", "--allow-empty", "-m", "init"], extra_env=env)
+        rc = add("   ", "ok-topic", "agent-a")
+        if rc != 2:
+            raise SystemExit(f"empty repo should be bad_repo (2), got {rc}")
         rc = add(str(tmp), "ok-topic", "")
         if rc != 2:
             raise SystemExit(f"empty agent should be bad_agent (2), got {rc}")
@@ -476,6 +526,16 @@ def selftest() -> int:
         dest = _worktree_path(tmp, "review-p3")
         if not dest.is_dir():
             raise SystemExit("worktree dir missing")
+        # Adding from inside an existing worktree must target the main repo root,
+        # never nesting .worktrees/review-p3/.worktrees/nested-ok.
+        rc = add(str(dest), "nested-ok", "agent-a")
+        if rc != 0:
+            raise SystemExit(f"add from inside worktree failed: {rc}")
+        if not _worktree_path(tmp, "nested-ok").is_dir() or (dest / ".worktrees" / "nested-ok").exists():
+            raise SystemExit("add from inside worktree created a nested .worktrees dir")
+        rc = remove(str(dest), "nested-ok", "agent-a", force=False)
+        if rc != 0:
+            raise SystemExit(f"remove from inside worktree failed: {rc}")
         rc = add(str(tmp), "review-p3", "agent-b")
         if rc != 1:
             raise SystemExit(f"second add should block, got {rc}")
@@ -483,6 +543,12 @@ def selftest() -> int:
         rc = remove(str(tmp), "review-p3", "agent-b", force=False)
         if rc != 1:
             raise SystemExit(f"foreign remove should block, got {rc}")
+        # empty owner marker is treated as no_owner_marker (not not_owner with empty holder)
+        _owner_marker(tmp, "review-p3").write_text("", encoding="utf-8")
+        rc = remove(str(tmp), "review-p3", "agent-a", force=False)
+        if rc != 1:
+            raise SystemExit(f"empty owner marker should exit 1 (no_owner_marker), got {rc}")
+        _owner_marker(tmp, "review-p3").write_text("agent-a\n", encoding="utf-8")
         # stale dir: removing still works for the owner
         shutil.rmtree(dest, ignore_errors=True)
         rc = remove(str(tmp), "review-p3", "agent-a", force=False)

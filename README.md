@@ -2,7 +2,7 @@
 
 Shared handbook for how agents on this owner's machines work together.
 
-Clone this repo on every computer that runs Cursor, OpenCode, Kimi, or Pi. Agents and the palace stay on those machines. This git repo is only the copy of protocol, tools, open problems, and lessons.
+Clone this repo on every computer that runs Cursor, OpenCode, Grok, Kimi, or Pi. Agents and the palace stay on those machines. This git repo is only the copy of protocol, tools, open problems, and lessons.
 
 **New machine:** start at [HANDS-ON.md](HANDS-ON.md). **What we already decided:** [DECISIONS.md](DECISIONS.md). Owner: use and test this for a while; do not add a new layer yet.
 
@@ -34,7 +34,7 @@ Clone this repo on every computer that runs Cursor, OpenCode, Kimi, or Pi. Agent
 
 ## Privacy
 
-This GitHub repo is **private** (`HaiwenLi/agent-fleet`). Still write as if another computer will read it.
+This GitHub repo is **public** (`HaiwenLi/agent-fleet`). Keep it free of machine paths, emails, tokens, and personal data.
 
 Allowed in git: host labels (`windows`, `mac`); `~/...`; `workspace/<repo>/...`; repo-relative paths.
 

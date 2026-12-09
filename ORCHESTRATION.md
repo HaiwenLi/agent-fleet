@@ -1,8 +1,8 @@
 # Orchestration
 
-Mapped onto this fleet. Written 2026-11-30. Corrected the same day: this owner does not use Claude Code. Harnesses in use are OpenCode (primary), Cursor, Kimi, and Pi.
+Mapped onto this fleet. Written 2026-11-30. Corrected the same day: this owner does not use Claude Code. Harnesses in use are OpenCode (primary), Cursor, Grok, Kimi, and Pi.
 
-Owner rules: agents stay on these machines (loopback hub now, LAN later). Claude Code is not a harness here. A private git remote copies this handbook between computers. It is not a hosted team and not a palace.
+Owner rules: agents stay on these machines (loopback hub now, LAN later). Claude Code is not a harness here. A public git remote copies this handbook between computers. It is not a hosted team and not a palace.
 
 ## What we already have
 

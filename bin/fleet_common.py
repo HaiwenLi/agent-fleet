@@ -12,6 +12,7 @@ again on the docstring. Extracted here 2026-11-30.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -22,12 +23,12 @@ def _resolved(path: str) -> Path:
 def _portable(resolved: Path) -> str:
     """workspace/<repo>/... wins even under home, so two machines match."""
     parts = resolved.parts
-    if "workspace" in parts:
-        i = parts.index("workspace")
-        return "/".join(parts[i:])
-    home = Path.home().resolve()
+    for i, part in enumerate(parts):
+        if part == "workspace" or (os.name == "nt" and part.lower() == "workspace"):
+            return "/".join(("workspace", *parts[i + 1 :]))
     try:
+        home = Path.home().resolve()
         rel = resolved.relative_to(home)
         return "~" if rel == Path(".") else "~/" + rel.as_posix()
-    except ValueError:
+    except (ValueError, RuntimeError):
         return resolved.as_posix()
