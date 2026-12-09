@@ -213,7 +213,10 @@ that overruns and leaves its request open (claimed) for inspection.
 Launcher commands, wake types, and the defaults are read from
 `~/.mempalace/watch/config.json` (override with `--config`). Missing keys fall
 back to the built-in defaults, and `launchers` merge per key, so adding a
-harness does not restate the others:
+harness does not restate the others. A file that cannot be parsed, or an
+`allowed_senders` value that is not a list of non-blank strings, refuses to
+start (`bad_config`, exit 2) — the watch fails closed rather than silently
+running with defaults:
 
 ```json
 {
@@ -223,6 +226,7 @@ harness does not restate the others:
     "-kimi": ["kimi", "run", "{prompt_text}"]
   },
   "wake_types": ["task.request", "task.reply"],
+  "allowed_senders": [],
   "child_timeout": 3600,
   "hold_limit": 3
 }
@@ -230,8 +234,11 @@ harness does not restate the others:
 
 Placeholders are `{repo}`, `{prompt_file}`, `{prompt_text}`. `--child-timeout`
 and `--hold-limit` on the command line still win over the config. The `up` log
-line reports the config path and the resolved launchers/wake types, so a
-misconfigured harness is visible in `logs/watch.log` before any mail arrives.
+line reports the config path, the resolved launchers/wake types, and the
+resolved `allowed_senders`, so a misconfigured harness is visible in
+`logs/watch.log` before any mail arrives. `allowed_senders` is optional: empty
+keeps the watch open to every sender; a non-empty list rejects events whose
+`from_agent` is not on it (`untrusted_sender`, checked before repo matching).
 
 ## If stuck
 

@@ -35,16 +35,27 @@ jobs:
           import sys
           from pathlib import Path
 
-          drive = re.compile(r"[A-Z]:\\")
+          drive = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]")
+          home_dir = re.compile(r"(?:/Users/|/home/|Users[/\\])[^/\\\s`"'<>]+")
+          email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
           bad = []
-          files = [Path("bin") / n for n in ("agent-lease.py", "agent-worktree.py", "agent-handoff.py", "fleet_common.py")]
-          files += sorted(Path(".").rglob("*.md"))
+          files = sorted(Path("bin").glob("*.py")) + sorted(Path(".").rglob("*.md"))
           for p in files:
-              if drive.search(p.read_text(encoding="utf-8")):
+              text = p.read_text(encoding="utf-8")
+              if drive.search(text):
                   bad.append(f"{p}: drive letter")
-          for p in Path("bin").glob("*.py"):
-              if "@" in p.read_text(encoding="utf-8"):
+              if home_dir.search(text):
+                  bad.append(f"{p}: machine user path")
+              if p.suffix == ".py" and "@" in text:
                   bad.append(f"{p}: @")
+              elif p.suffix == ".md":
+                  for m in email.findall(text):
+                      if not m.endswith("@users.noreply.github.com"):
+                          bad.append(f"{p}: email ({m})")
+          for forbidden in ("*.sqlite", "*.tmp"):
+              for p in Path(".").rglob(forbidden):
+                  if ".git" not in p.parts:
+                      bad.append(f"{p}: forbidden artifact")
           if bad:
               print("\n".join(bad))
               sys.exit(1)

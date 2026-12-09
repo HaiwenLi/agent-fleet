@@ -108,11 +108,15 @@ def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
     if ttl <= 0:
         print(json.dumps({"ok": False, "reason": "bad_ttl", "ttl": ttl}))
         return 2
-    path = _norm(path)
     now = _utc_now()
-    expires = now + timedelta(seconds=ttl)
+    try:
+        expires = now + timedelta(seconds=ttl)
+    except OverflowError:
+        print(json.dumps({"ok": False, "reason": "bad_ttl", "ttl": ttl}))
+        return 2
     con: sqlite3.Connection | None = None
     try:
+        path = _norm(path)
         con = _connect(db)
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchone()
@@ -157,11 +161,10 @@ def acquire(db: Path, path: str, agent: str, intent: str, ttl: int) -> int:
                     "expires_at": _iso(expires),
                     "epoch": epoch,
                 },
-                ensure_ascii=False,
             )
         )
         return 0
-    except (sqlite3.Error, OSError, ValueError) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as exc:
         _rollback_quietly(con)
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
@@ -178,10 +181,10 @@ def release(db: Path, path: str, agent: str) -> int:
     if not agent:
         print(json.dumps({"ok": False, "reason": "bad_agent"}))
         return 2
-    path = _norm(path)
     now = _utc_now()
     con: sqlite3.Connection | None = None
     try:
+        path = _norm(path)
         con = _connect(db)
         con.execute("BEGIN IMMEDIATE")
         row = con.execute("SELECT * FROM leases WHERE path = ?", (path,)).fetchone()
@@ -212,11 +215,10 @@ def release(db: Path, path: str, agent: str) -> int:
         print(
             json.dumps(
                 {"ok": True, "path": path, "released": True, "agent": agent},
-                ensure_ascii=False,
             )
         )
         return 0
-    except (sqlite3.Error, OSError, ValueError) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as exc:
         _rollback_quietly(con)
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
@@ -258,7 +260,7 @@ def status(db: Path, path: str | None) -> int:
             )
         )
         return 0
-    except (sqlite3.Error, OSError, ValueError) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "reason": "io", "error": str(exc)}), file=sys.stderr)
         return 4
     finally:
@@ -311,6 +313,9 @@ def selftest() -> int:
         rc = acquire(db, probe, "agent-a", "bad ttl", -5)
         if rc != 2:
             raise SystemExit(f"negative ttl should be bad args (2), got {rc}")
+        rc = acquire(db, probe, "agent-a", "overflow ttl", 10**18)
+        if rc != 2:
+            raise SystemExit(f"overflow ttl should be bad args (2), got {rc}")
         rc = acquire(db, probe, "agent-b", "should block", 60)
         if rc != 1:
             raise SystemExit(f"second acquire should block, got {rc}")
@@ -413,4 +418,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

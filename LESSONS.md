@@ -20,6 +20,13 @@ Fill every field. Host is a label (`windows`, `mac`), never a hostname. Paths ar
 
 ---
 
+## 2026-12-09 — gemini round 3: the reviewer found its own patch incomplete
+- host: windows
+- agent: windows-opencode
+- what happened: Gemini's third review (at 9aeb31f, 29 findings) — its top findings were defects in its OWN round-2 patch: four `ensure_ascii=False` prints the R2 commit message claimed to have switched (confirmed by grep before applying), the `pending_write_failed` check placed after queued events so a write failure surfaced as `held` rc 1, `allowed_senders` failing open on a malformed config, and `taskkill /F` firing immediately on console apps. Every premise verified; the R3 patch applied clean; gates green on Windows including a live palace round; three mutation spot-checks went red (allowlist validation off, `--slug ""` reverted to the R2 form, overflow `--ttl` crash reproduced). Critical 3 (`cmd /c` injection via inline `{prompt_text}`) was correctly NOT patched: `opencode run` has no prompt-file or stdin option (probed `--help`), so it is parked as P14 like `cmd_ack --body` — an external-contract blocker, not a code fix.
+- what we learned: gates green does not mean an external patch's claims are honored — R2's "switched json.dumps to ASCII-safe output" was false at four sites and both Gemini's self-test and our gates missed it, because verification ran at gate level, not claim level. The fix-lands-at-one-site recurrence now includes the incoming patch itself; the sweep rule ("when a fix lands for class K, grep every sibling site") applies to applying external patches too.
+- what to do next time: verify external patches claim-by-claim — apply, grep each class the patch message names, then gates; treat interpreter shims (`cmd /c`, `powershell -File`) as re-parsing boundaries for every argument that crosses them; when a fix is blocked on an external CLI contract, probe the live `--help` and register the blocker instead of guessing.
+
 ## 2026-12-09 — gemini round 2: what the hazard table enumerates is all we see
 - host: windows
 - agent: windows-opencode
